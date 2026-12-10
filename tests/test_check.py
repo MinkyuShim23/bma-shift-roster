@@ -87,7 +87,7 @@ def test_max_hours_week_counts_calendar_week():
 def test_strict_less_than():
     p = prob([rule("max_hours_week", who=["전원"], value=15, strict=True)],
              shifts=[{"name": "오전", "start": "10:00", "end": "13:00", "need": 1}])
-    t = "모두: 한 주(월~일) 15시간 미만"
+    t = "모두: 한 주(월-일) 15시간 미만"
     assert one(check(p, {}), t).ok is True
     r = {(d, "오전"): ("민수",) for d in range(5)}
     c = one(check(p, r), t)
@@ -101,7 +101,7 @@ def test_max_consecutive():
     t = p.rules[0].text
     assert one(check(p, {(d, "오전"): ("민수",) for d in (0, 1, 3, 4)}), t).ok is True
     c = one(check(p, {(d, "오전"): ("민수",) for d in (2, 3, 4, 5)}), t)
-    assert c.ok is False and c.where == "민수 12/16~12/19: 4일"
+    assert c.ok is False and c.where == "민수 12/16-12/19: 4일"
 
 
 def test_max_consecutive_named_shift_everyone():
@@ -110,7 +110,7 @@ def test_max_consecutive_named_shift_everyone():
     # 오전 → 오후 → 오후 : 오후 연속 2일
     assert one(check(p, {(0, "오후"): ("지영",), (1, "오전"): ("지영",), (2, "오후"): ("지영",)}), t).ok is True
     c = one(check(p, {(0, "오후"): ("지영",), (1, "오후"): ("지영",)}), t)
-    assert c.ok is False and c.where == "지영 12/14~12/15: 2일"
+    assert c.ok is False and c.where == "지영 12/14-12/15: 2일"
 
 
 def test_no_sequence_where():
@@ -187,10 +187,32 @@ def test_shortage_order_and_hours_reason():
     r[(2, "오후")] = ("민수",)
     s = shortages(p, r)
     assert [(x.day, x.shift) for x in s][:3] == [(0, "오후"), (1, "오후"), (2, "오전")]
-    assert s[2].reasons == ("민수: 같은 날 다른 근무", "지영: 한 주(월~일) 16시간까지")
+    assert s[2].reasons == ("민수: 같은 날 다른 근무", "지영: 한 주(월-일) 16시간까지")
 
 
 def test_shortage_skips_person_who_breaks_nothing():
     p = prob([], staff=("민수", "지영"))
     s = shortages(p, {})[0]
     assert s.reasons == ()
+
+
+def test_apart_reason_names_partner_with_josa():
+    two = [{"name": "오전", "start": "07:00", "end": "15:00", "need": 2}, SHIFTS[1]]
+    p = prob([rule("apart", who=["서준", "도윤"])], staff=("민수", "서준", "도윤", "하은"), shifts=two)
+    for placed, other in (("도윤", "서준"), ("서준", "도윤")):
+        s = [x for x in shortages(p, {(0, "오전"): (placed,)}) if (x.day, x.shift) == (0, "오전")][0]
+        assert f"{other}: {placed}과 같은 근무에 넣지 않음" in s.reasons
+
+
+def test_apart_josa_wa_after_vowel_name():
+    p = prob([rule("apart", who=["지수", "민수"])], staff=("지수", "민수", "하은"),
+             shifts=[{"name": "오전", "start": "07:00", "end": "15:00", "need": 2}, SHIFTS[1]])
+    s = [x for x in shortages(p, {(0, "오전"): ("지수",)}) if (x.day, x.shift) == (0, "오전")][0]
+    assert "민수: 지수와 같은 근무에 넣지 않음" in s.reasons
+
+
+def test_shortages_skip_person_when_first_violation_is_not_a_rule():
+    p = prob([])
+    r = {(0, "오전"): ("민수", "지영")}  # 이미 필요 인원 초과
+    s = shortages(p, r)  # 예외 없이 끝난다
+    assert all(isinstance(x.reasons, tuple) for x in s)

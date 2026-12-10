@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import re
 import unicodedata
 
@@ -15,7 +16,13 @@ KINDS = (
     "no_sequence", "apart", "needs_partner", "need", "fixed",
 )
 HONORIFICS = ("이", "가", "는", "은", "씨", "님", "이는", "이가", "간호사", "쌤", "선생님", "매니저", "점장")
-RELATIVE = ("다음 주", "이번 주", "다음 달", "이번 달", "내일", "모레")
+KIND_NAMES = {
+    "unavailable": "근무 불가", "only_shift": "특정 근무만", "max_days_week": "주 근무일 상한",
+    "max_hours_week": "주 근무 시간 상한", "max_consecutive": "연속 근무 상한",
+    "no_sequence": "이어서 넣지 않는 근무", "apart": "같은 근무에 넣지 않음", "needs_partner": "함께 근무",
+    "need": "필요 인원", "fixed": "고정 배치",
+}
+RELATIVE = re.compile(r"(?:다다음 주|다음 주|이번 주|다음 달|이번 달|내일|모레|오늘)(?:\s*(?:근무표|동안|부터|까지))*")
 REASON_UNKNOWN_KIND = "이 도구가 다루지 않는 조건입니다"
 REASON_UNSATISFIABLE = "지킬 수 없는 조건입니다"
 REASON_NO_PERIOD = "기간을 날짜로 적어야 반영할 수 있습니다"
@@ -23,7 +30,7 @@ REASON_RELATIVE = "기간을 날짜로 적어 주십시오 (예: 2026-12-14부�
 USAGE = (
     "근무표를 만들려면 직원 이름과 근무 시간대가 필요합니다.",
     "예: 2026년 12월 14일부터 12월 20일까지 카페 근무표. 직원은 민수, 지영, 서준. "
-    "오픈 07시~15시 1명, 마감 15시~23시 1명. 민수는 화요일 불가.",
+    "오픈 07시-15시 1명, 마감 15시-23시 1명. 민수는 화요일 불가.",
 )
 
 
@@ -42,7 +49,7 @@ def _strs(x) -> list[str]:
 
 
 def _dropped(text: str, reason: str) -> Dropped:
-    return Dropped(text.rstrip(".!。 "), reason)
+    return Dropped(text.replace("~", "-").rstrip(".!。 "), reason)
 
 
 # ---- 시각, 날짜, 요일 ----
@@ -149,6 +156,11 @@ def resolve_name(name: str, staff: list[str]) -> str | None | bool:
 
 # ---- 조건 ----
 
+def _is_relative_period(text: str) -> bool:
+    t = text.rstrip(".!?。 ")
+    return len(t) <= 15 and RELATIVE.fullmatch(t) is not None
+
+
 def _days_label(weekdays, dates) -> str:
     return "·".join([WEEKDAYS[w] for w in weekdays] + [f"{d.month}/{d.day}" for d in dates])
 
@@ -157,13 +169,13 @@ def _rule_text(kind, who, shifts, value, strict, partners, pre, days_label) -> s
     sh = "·".join(shifts)
     w = "·".join(who)
     if kind == "unavailable":
-        return f"{w}: {days_label}{' ' + sh if sh else ''} 근무 불가"
+        return f"{pre}{days_label}{' ' + sh if sh else ''} 근무 불가"
     if kind == "only_shift":
-        return f"{w}: {sh}만 근무"
+        return f"{pre}{sh}만 근무"
     if kind == "max_days_week":
-        return f"{pre}한 주(월~일) {value}일까지"
+        return f"{pre}한 주(월-일) {value}일까지"
     if kind == "max_hours_week":
-        return f"{pre}한 주(월~일) {value}시간{' 미만' if strict else '까지'}"
+        return f"{pre}한 주(월-일) {value}시간{' 미만' if strict else '까지'}"
     if kind == "max_consecutive":
         return f"{pre}{sh + ' 연속' if sh else '연속 근무'} {value}일까지"
     if kind == "no_sequence":
@@ -171,16 +183,18 @@ def _rule_text(kind, who, shifts, value, strict, partners, pre, days_label) -> s
     if kind == "apart":
         return f"{w}: 같은 근무에 넣지 않음"
     if kind == "needs_partner":
-        return f"{w}: {'·'.join(partners)} 중 1명과 함께"
+        return f"{pre}{'·'.join(partners)} 중 1명과 함께"
     if kind == "need":
         return f"{days_label}{' ' + sh if sh else ''}: {value}명"
-    return f"{w}: {days_label} {sh} 고정"  # fixed
+    return f"{pre}{days_label} {sh} 고정"  # fixed
 
 
 def build_rule(raw, staff, shift_names, period, use_hours, today) -> Rule | Dropped:
     kind = _s(raw.get("kind"))
     who_raw = _strs(raw.get("who"))
-    desc = f"{kind}: {'·'.join(who_raw)}" if who_raw else kind
+    target = "·".join(who_raw) or "·".join(_strs(raw.get("shift")))
+    label = KIND_NAMES.get(kind, kind)
+    desc = f"{label}: {target}" if target else label
 
     def fail(reason):
         return _dropped(desc, reason)
@@ -204,8 +218,8 @@ def build_rule(raw, staff, shift_names, period, use_hours, today) -> Rule | Drop
         partners.append(r)
     if everyone or (not names and kind in ("max_days_week", "max_hours_week", "max_consecutive")):
         names = list(staff)
-        everyone = True
     who = tuple(sorted(set(names)))
+    everyone = bool(who) and set(who) == set(staff) and kind != "apart"
     if kind == "apart":
         if len(who) != 2:
             return fail("두 사람의 이름이 필요합니다")
@@ -243,7 +257,7 @@ def build_rule(raw, staff, shift_names, period, use_hours, today) -> Rule | Drop
     value = None
     if kind in ("max_days_week", "max_hours_week", "max_consecutive", "need"):
         v = raw.get("value")
-        if v is None or isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or v < 0:
+        if v is None or isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v != int(v) or v < 0:
             return fail("0 이상의 정수가 필요합니다")
         value = int(v)
     if kind == "max_hours_week" and not use_hours:
@@ -288,11 +302,11 @@ def normalize(args: dict, today: datetime.date) -> Problem | Notice:
         st, en = s.get("start"), s.get("end")
         a, b = (parse_time(st), parse_time(en)) if (_s(st) or _s(en)) else (None, None)
         if (_s(st) or _s(en)) and (a is None or b is None):
-            dropped.append(_dropped(f"{name}: {_s(st)}~{_s(en)}", "근무 시간을 읽지 못했습니다"))
+            dropped.append(_dropped(f"{name}: {_s(st)}-{_s(en)}", "근무 시간을 읽지 못했습니다"))
             a = b = None
         try:
             need = int(s.get("need") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             need = -1
         if need < 0 or need > len(staff_in):
             problems.append(f"「{name}」의 필요 인원은 0명 이상 직원 수({len(staff_in)}명) 이하로 적어 주십시오.")
@@ -327,7 +341,7 @@ def normalize(args: dict, today: datetime.date) -> Problem | Notice:
         return Notice("range", tuple(problems))
 
     for t in _strs(args.get("other_requests")):
-        dropped.append(_dropped(t, REASON_RELATIVE if any(k in t for k in RELATIVE) else REASON_UNKNOWN_KIND))
+        dropped.append(_dropped(t, REASON_RELATIVE if _is_relative_period(t) else REASON_UNKNOWN_KIND))
 
     if period:
         days = tuple(Day(i, period[0] + datetime.timedelta(i), (period[0].weekday() + i) % 7)

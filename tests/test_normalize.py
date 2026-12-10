@@ -64,7 +64,7 @@ def test_everyone_and_weekday_time_forms():
              rules=[rule("max_days_week", who=["전원"], value=5), rule("unavailable", who=["민수"], weekdays=["월요일", "주말"])])
     p = normalize(a, T)
     assert p.shifts[0].start == 420 and p.shifts[0].end == 930
-    assert p.rules[0].who == ("민수", "서준", "지영") and p.rules[0].text == "모두: 한 주(월~일) 5일까지"
+    assert p.rules[0].who == ("민수", "서준", "지영") and p.rules[0].text == "모두: 한 주(월-일) 5일까지"
     assert {w for r in p.rules if r.kind == "unavailable" for w in r.weekdays} == {0, 5, 6}
 
 
@@ -76,7 +76,7 @@ def test_unreadable_time_is_dropped():
 def test_unsatisfiable_limit_is_dropped():
     p = normalize(base(rules=[rule("max_hours_week", who=["민수"], value=0, strict=True),
                               rule("max_hours_week", who=["지영"], value=0)]), T)
-    assert [r.text for r in p.rules] == ["지영: 한 주(월~일) 0시간까지"]
+    assert [r.text for r in p.rules] == ["지영: 한 주(월-일) 0시간까지"]
     assert [d.reason for d in p.dropped] == ["지킬 수 없는 조건입니다"]
 
 
@@ -117,7 +117,7 @@ def test_rule_texts():
                     rule("max_consecutive", value=5),
                     rule("need", shift=["마감"], weekdays=["토", "일"], value=2)])
     t = {r.kind: r.text for r in normalize(a, T).rules}
-    assert t["only_shift"] == "지영: 오픈만 근무" and t["max_hours_week"] == "민수: 한 주(월~일) 15시간 미만"
+    assert t["only_shift"] == "지영: 오픈만 근무" and t["max_hours_week"] == "민수: 한 주(월-일) 15시간 미만"
     assert t["no_sequence"] == "마감 다음 날 오픈 없음" and t["needs_partner"] == "서준: 민수·지영 중 1명과 함께"
     assert t["fixed"] == "민수: 토 마감 고정" and t["max_consecutive"] == "연속 근무 5일까지" and t["need"] == "토·일 마감: 2명"
 
@@ -139,3 +139,90 @@ def test_malformed_args_do_not_raise():
                    "period_start": None, "period_end": None}, T)
     assert len(p.days) == 7 and p.use_hours is False
 
+
+
+# ---- Task 5b: 문장 손질 ----
+
+ALL_KINDS_ARGS = dict(
+    shifts=[shift("오픈", "07:00", "15:00", 1), shift("마감", "15:00", "23:00", 1)],
+    rules=[rule("unavailable", who=["민수"], weekdays=["일"]),
+           rule("only_shift", who=["지영"], shift=["오픈"]),
+           rule("max_days_week", who=["전원"], value=5),
+           rule("max_hours_week", who=["민수"], value=15, strict=True),
+           rule("max_consecutive", value=5),
+           rule("no_sequence", shift=["마감", "오픈"]),
+           rule("apart", who=["지영", "서준"]),
+           rule("needs_partner", who=["서준"], partners=["민수"]),
+           rule("need", shift=["마감"], weekdays=["토"], value=2),
+           rule("fixed", who=["민수"], shift=["마감"], weekdays=["토"])],
+)
+
+
+def test_no_tilde_in_rule_texts_or_dropped():
+    p = normalize(base(**ALL_KINDS_ARGS, other_requests=["10시~12시에는 둘이 같이"]), T)
+    assert {r.kind for r in p.rules} == {r.get("kind") for r in ALL_KINDS_ARGS["rules"]}
+    assert not [r.text for r in p.rules if "~" in r.text]
+    assert [d.text for d in p.dropped] == ["10시-12시에는 둘이 같이"]
+    q = normalize(base(shifts=[shift("오픈", "아침", "점~심", 1), shift("마감", "15:00", "23:00", 1)]), T)
+    assert all("~" not in d.text + d.reason for d in q.dropped)
+
+
+def test_week_text_uses_hyphen():
+    p = normalize(base(rules=[rule("max_days_week", who=["민수"], value=5), rule("max_hours_week", who=["지영"], value=20)]), T)
+    assert {r.text for r in p.rules} == {"민수: 한 주(월-일) 5일까지", "지영: 한 주(월-일) 20시간까지"}
+
+
+def test_everyone_prefix_for_all_who_kinds():
+    names = ["민수", "지영", "서준"]
+    for kind, kw, text in [
+        ("unavailable", dict(weekdays=["일"]), "모두: 일 근무 불가"),
+        ("only_shift", dict(shift=["오픈"]), "모두: 오픈만 근무"),
+        ("max_days_week", dict(value=5), "모두: 한 주(월-일) 5일까지"),
+        ("max_hours_week", dict(value=20), "모두: 한 주(월-일) 20시간까지"),
+        ("fixed", dict(shift=["오픈"], weekdays=["토"]), "모두: 토 오픈 고정"),
+        ("needs_partner", dict(partners=["민수"]), "모두: 민수 중 1명과 함께"),
+    ]:
+        for who in (["전원"], names, ["서준", "민수", "지영"]):
+            (r,) = normalize(base(rules=[rule(kind, who=who, **kw)]), T).rules
+            assert r.text == text, (kind, who, r.text)
+    (r,) = normalize(base(rules=[rule("max_consecutive", who=names, value=5)]), T).rules
+    assert r.text == "연속 근무 5일까지"
+
+
+def test_everyone_two_ways_is_one_rule():
+    a = rule("unavailable", who=["전원"], weekdays=["일"])
+    b = rule("unavailable", who=["지영", "민수", "서준"], weekdays=["일"])
+    assert len(normalize(base(rules=[a, b]), T).rules) == 1
+    assert normalize(base(rules=[a, b]), T).rules == normalize(base(rules=[b, a]), T).rules
+
+
+def test_dropped_rule_text_is_korean():
+    rules = [rule("unavailable", who=["철수"], weekdays=["월"]),
+             rule("max_consecutive", who=["철수"], value=3),
+             rule("apart", shift=["오픈"]),
+             rule("fixed"),
+             {"kind": "min_days_week"}]
+    texts = [d.text for d in normalize(base(rules=rules), T).dropped]
+    assert sorted(texts) == sorted(["근무 불가: 철수", "연속 근무 상한: 철수", "같은 근무에 넣지 않음: 오픈", "고정 배치", "min_days_week"])
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_non_finite_numbers_do_not_raise(bad):
+    p = normalize(base(rules=[rule("max_days_week", who=["민수"], value=bad)]), T)
+    assert p.rules == () and p.dropped[0].reason == "0 이상의 정수가 필요합니다"
+    n = normalize(base(shifts=[shift("오픈", "07:00", "15:00", bad)]), T)
+    assert n.kind == "range"
+
+
+@pytest.mark.parametrize("text,hint", [("다음 주", True), ("다음 주 근무표", True), ("다음 주 근무표.", True), ("내일부터", True),
+    ("도윤가 주말에 근무한 주에는 그다음 주의 평일 근무를 다른 사람보다 한 번 적게 넣어 주세요", False),
+    ("다음 주에 철수는 쉬게 해 줘", False)])
+def test_relative_hint_only_for_period_phrases(text, hint):
+    p = normalize(base(other_requests=[text]), T)
+    assert (p.dropped[0].reason == "기간을 날짜로 적어 주십시오 (예: 2026-12-14부터 2026-12-20까지)") is hint
+    if not hint:
+        assert p.dropped[0].reason == "이 도구가 다루지 않는 조건입니다"
+
+
+def test_apart_dropped_reason_unchanged_in_normalize():
+    assert normalize(base(rules=[rule("apart", who=["지영"])]), T).dropped[0].reason == "두 사람의 이름이 필요합니다"

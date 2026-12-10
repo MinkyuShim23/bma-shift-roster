@@ -101,7 +101,7 @@ def _violations(problem: Problem, roster: Roster, rule: Rule, worked) -> list[tu
                     end = d
                     while end + 1 < n_days and _on(days, end + 1, rule.shifts):
                         end += 1
-                    add(d, n, f"{n} {_label(problem, run_start)}~{_label(problem, end)}: {end - run_start + 1}일")
+                    add(d, n, f"{n} {_label(problem, run_start)}-{_label(problem, end)}: {end - run_start + 1}일")
                     break
     elif kind == "no_sequence":
         a, b = rule.shifts
@@ -168,10 +168,22 @@ def hard_violations(problem: Problem, roster: Roster) -> list[Check]:
     return [c for c in check(problem, roster) if c.hard and not c.ok]
 
 
-def _reason(problem: Problem, name: str, failed: Check) -> str:
+def _with_josa(name: str) -> str:
+    last = name[-1]
+    batchim = "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 != 0
+    return name + ("과" if batchim else "와")
+
+
+def _reason(problem: Problem, name: str, failed: Check) -> str | None:
     if failed.text == ONE_PER_DAY:
         return f"{name}: 같은 날 다른 근무"
-    rule = next(r for r in problem.rules if r.text == failed.text)
+    rule = next((r for r in problem.rules if r.text == failed.text), None)
+    if rule is None:
+        return None
+    if rule.kind == "apart":
+        other = next((w for w in rule.who if w != name), None)
+        if other:
+            return f"{name}: {_with_josa(other)} 같은 근무에 넣지 않음"
     body = failed.text
     for prefix in ("모두: ", "·".join(rule.who) + ": "):
         if body.startswith(prefix):
@@ -196,7 +208,8 @@ def shortages(problem: Problem, roster: Roster) -> list[Shortage]:
                 trial = dict(roster)
                 trial[slot] = tuple(m for m in problem.staff if m in members or m == n)
                 bad = hard_violations(problem, trial)
-                if bad:
-                    reasons.append(_reason(problem, n, bad[0]))
+                reason = _reason(problem, n, bad[0]) if bad else None
+                if reason:
+                    reasons.append(reason)
             out.append(Shortage(day.index, s.name, need, len(members), tuple(reasons)))
     return out

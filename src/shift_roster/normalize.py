@@ -1,0 +1,345 @@
+"""도구 인자 -> Problem 또는 Notice."""
+from __future__ import annotations
+
+import datetime
+import re
+import unicodedata
+
+from .model import (
+    MAX_DAYS, MAX_SHIFTS, MAX_STAFF, MIN_STAFF, WEEKDAYS,
+    Day, Dropped, Notice, Problem, Rule, Shift,
+)
+
+KINDS = (
+    "unavailable", "only_shift", "max_days_week", "max_hours_week", "max_consecutive",
+    "no_sequence", "apart", "needs_partner", "need", "fixed",
+)
+HONORIFICS = ("이", "가", "는", "은", "씨", "님", "이는", "이가", "간호사", "쌤", "선생님", "매니저", "점장")
+RELATIVE = ("다음 주", "이번 주", "다음 달", "이번 달", "내일", "모레")
+REASON_UNKNOWN_KIND = "이 도구가 다루지 않는 조건입니다"
+REASON_NO_PERIOD = "기간을 날짜로 적어야 반영할 수 있습니다"
+REASON_RELATIVE = "기간을 날짜로 적어 주십시오 (예: 2026-12-14부터 2026-12-20까지)"
+USAGE = (
+    "근무표를 만들려면 직원 이름과 근무 시간대가 필요합니다.",
+    "예: 2026년 12월 14일부터 12월 20일까지 카페 근무표. 직원은 민수, 지영, 서준. "
+    "오픈 07시~15시 1명, 마감 15시~23시 1명. 민수는 화요일 불가.",
+)
+
+
+def _s(x) -> str:
+    return "" if x is None else unicodedata.normalize("NFC", str(x)).strip()
+
+
+def _list(x) -> list:
+    if x is None:
+        return []
+    return list(x) if isinstance(x, (list, tuple)) else [x]
+
+
+def _strs(x) -> list[str]:
+    return [t for t in (_s(i) for i in _list(x)) if t]
+
+
+def _dropped(text: str, reason: str) -> Dropped:
+    return Dropped(text.rstrip(".!。 "), reason)
+
+
+# ---- 시각, 날짜, 요일 ----
+
+def parse_time(x) -> int | None:
+    t = _s(x)
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
+    if m:
+        h, mi = int(m[1]), int(m[2])
+    else:
+        m = re.fullmatch(r"(\d{1,2})시(?:\s*(?:(\d{1,2})분|(반)))?", t)
+        if not m:
+            return None
+        h, mi = int(m[1]), 30 if m[3] else int(m[2] or 0)
+    if mi > 59 or h > 24 or (h == 24 and mi):
+        return None
+    return (h % 24) * 60 + mi
+
+
+def _md(x) -> tuple[int | None, int, int] | None:
+    m = re.fullmatch(r"(?:(\d{4})-)?(\d{1,2})-(\d{1,2})", _s(x))
+    return (int(m[1]) if m[1] else None, int(m[2]), int(m[3])) if m else None
+
+
+def _make(y: int, m: int, d: int) -> datetime.date | None:
+    try:
+        return datetime.date(y, m, d)
+    except ValueError:
+        return None
+
+
+def _nearest(m: int, d: int, anchor: datetime.date) -> datetime.date | None:
+    cands = [c for y in (anchor.year - 1, anchor.year, anchor.year + 1) if (c := _make(y, m, d))]
+    return min(cands, key=lambda c: (abs((c - anchor).days), c)) if cands else None
+
+
+def parse_period(a, b, today: datetime.date):
+    """(start, end) 또는 None(읽지 못함)."""
+    pa, pb = _md(a), _md(b)
+    if not pa or not pb:
+        return None
+    (ya, ma, da), (yb, mb, db) = pa, pb
+    if ya is None and yb is None:
+        start = _nearest(ma, da, today)
+        end = _make(start.year, mb, db) if start else None
+        if end and end < start:
+            end = _make(start.year + 1, mb, db)
+    elif ya is not None and yb is None:
+        start = _make(ya, ma, da)
+        end = _make(ya, mb, db)
+        if start and end and end < start:
+            end = _make(ya + 1, mb, db)
+    elif ya is None:
+        end = _make(yb, mb, db)
+        start = _make(yb, ma, da)
+        if start and end and start > end:
+            start = _make(yb - 1, ma, da)
+    else:
+        start, end = _make(ya, ma, da), _make(yb, mb, db)
+    return (start, end) if start and end else None
+
+
+def _rule_date(x, period, today) -> datetime.date | None:
+    p = _md(x)
+    if not p:
+        return None
+    y, m, d = p
+    if y is not None:
+        return _make(y, m, d)
+    start, end = period
+    for yr in range(start.year, end.year + 1):
+        c = _make(yr, m, d)
+        if c and start <= c <= end:
+            return c
+    return _nearest(m, d, today)
+
+
+def parse_weekdays(items) -> tuple[int, ...] | None:
+    out: set[int] = set()
+    for w in _strs(items):
+        if w == "주말":
+            out |= {5, 6}
+        elif w == "평일":
+            out |= {0, 1, 2, 3, 4}
+        else:
+            name = w[:-2] if w.endswith("요일") else w
+            if name not in WEEKDAYS:
+                return None
+            out.add(WEEKDAYS.index(name))
+    return tuple(sorted(out))
+
+
+# ---- 이름 ----
+
+def resolve_name(name: str, staff: list[str]) -> str | None | bool:
+    """직원 이름. 없으면 None, 2명 이상이면 False."""
+    if name in staff:
+        return name
+    found = {name[: -len(h)] for h in HONORIFICS if name.endswith(h) and len(name) > len(h)} & set(staff)
+    if len(found) == 1:
+        return next(iter(found))
+    return False if len(found) > 1 else None
+
+
+# ---- 조건 ----
+
+def _days_label(weekdays, dates) -> str:
+    return "·".join([WEEKDAYS[w] for w in weekdays] + [f"{d.month}/{d.day}" for d in dates])
+
+
+def _rule_text(kind, who, shifts, value, strict, partners, pre, days_label) -> str:
+    sh = "·".join(shifts)
+    w = "·".join(who)
+    if kind == "unavailable":
+        return f"{w}: {days_label}{' ' + sh if sh else ''} 근무 불가"
+    if kind == "only_shift":
+        return f"{w}: {sh}만 근무"
+    if kind == "max_days_week":
+        return f"{pre}한 주(월~일) {value}일까지"
+    if kind == "max_hours_week":
+        return f"{pre}한 주(월~일) {value}시간{' 미만' if strict else '까지'}"
+    if kind == "max_consecutive":
+        return f"{pre}{sh + ' 연속' if sh else '연속 근무'} {value}일까지"
+    if kind == "no_sequence":
+        return f"{shifts[0]} 다음 날 {shifts[1]} 없음"
+    if kind == "apart":
+        return f"{w}: 같은 근무에 넣지 않음"
+    if kind == "needs_partner":
+        return f"{w}: {'·'.join(partners)} 중 1명과 함께"
+    if kind == "need":
+        return f"{days_label}{' ' + sh if sh else ''}: {value}명"
+    return f"{w}: {days_label} {sh} 고정"  # fixed
+
+
+def build_rule(raw, staff, shift_names, period, use_hours, today) -> Rule | Dropped:
+    kind = _s(raw.get("kind"))
+    who_raw = _strs(raw.get("who"))
+    desc = f"{kind}: {'·'.join(who_raw)}" if who_raw else kind
+
+    def fail(reason):
+        return _dropped(desc, reason)
+
+    if kind not in KINDS:
+        return fail(REASON_UNKNOWN_KIND)
+    everyone = "전원" in who_raw
+    names: list[str] = []
+    for n in ([] if everyone else who_raw):
+        r = resolve_name(n, staff)
+        if r is None:
+            return fail("직원 목록에 없는 이름입니다")
+        if r is False:
+            return fail("어느 직원인지 정할 수 없는 이름입니다")
+        names.append(r)
+    partners: list[str] = []
+    for n in _strs(raw.get("partners")):
+        r = resolve_name(n, staff)
+        if not isinstance(r, str):
+            return fail("직원 목록에 없는 이름입니다" if r is None else "어느 직원인지 정할 수 없는 이름입니다")
+        partners.append(r)
+    if everyone or (not names and kind in ("max_days_week", "max_hours_week", "max_consecutive")):
+        names = list(staff)
+        everyone = True
+    who = tuple(sorted(set(names)))
+    if kind == "apart":
+        if len(who) != 2:
+            return fail("두 사람의 이름이 필요합니다")
+    elif kind == "no_sequence":
+        pass
+    elif kind not in ("need", "max_consecutive") and not who:
+        return fail("직원 이름이 필요합니다")
+    shifts = _strs(raw.get("shift"))
+    if any(s not in shift_names for s in shifts):
+        return fail("근무 목록에 없는 이름입니다")
+    if kind == "no_sequence":
+        if len(shifts) != 2:
+            return fail("근무 이름 2개가 필요합니다")
+    else:
+        shifts = sorted(set(shifts))
+    if kind in ("only_shift", "fixed") and not shifts:
+        return fail("근무 이름이 필요합니다")
+    if kind == "needs_partner" and not partners:
+        return fail("함께할 직원 이름이 필요합니다")
+    raw_dates = _strs(raw.get("dates"))
+    if raw_dates and period is None:
+        return fail(REASON_NO_PERIOD)
+    weekdays = parse_weekdays(raw.get("weekdays"))
+    if weekdays is None:
+        return fail("요일을 읽지 못했습니다")
+    dates = []
+    for d in raw_dates:
+        dd = _rule_date(d, period, today)
+        if dd is None:
+            return fail("날짜를 읽지 못했습니다")
+        dates.append(dd)
+    dates = tuple(sorted(set(dates)))
+    if kind in ("unavailable", "need", "fixed") and not weekdays and not dates:
+        return fail("요일이나 날짜가 필요합니다")
+    value = None
+    if kind in ("max_days_week", "max_hours_week", "max_consecutive", "need"):
+        v = raw.get("value")
+        if v is None or isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or v < 0:
+            return fail("0 이상의 정수가 필요합니다")
+        value = int(v)
+    if kind == "max_hours_week" and not use_hours:
+        return fail("근무 시간이 필요합니다")
+    strict = bool(raw.get("strict")) and kind == "max_hours_week"
+    pre = ("" if kind == "max_consecutive" else "모두: ") if everyone else f"{'·'.join(who)}: "
+    return Rule(
+        kind, who, tuple(shifts), weekdays, dates, value, strict, tuple(sorted(set(partners))),
+        _rule_text(kind, who, shifts, value, strict, sorted(set(partners)), pre, _days_label(weekdays, dates)),
+    )
+
+
+def _sort_key(r: Rule):
+    return (r.kind, r.who, r.shifts, r.weekdays, r.dates, -1 if r.value is None else r.value, r.strict, r.partners)
+
+
+# ---- 본체 ----
+
+def normalize(args: dict, today: datetime.date) -> Problem | Notice:
+    args = args if isinstance(args, dict) else {}
+    staff_in = _strs(args.get("staff"))
+    shifts_in = [s for s in _list(args.get("shifts")) if isinstance(s, dict) and _s(s.get("name"))]
+    if not staff_in or not shifts_in:
+        return Notice("usage", USAGE)
+
+    problems: list[str] = []
+    if not MIN_STAFF <= len(staff_in) <= MAX_STAFF:
+        problems.append(f"직원은 {MIN_STAFF}명 이상 {MAX_STAFF}명 이하로 적어 주십시오 (지금 {len(staff_in)}명).")
+    if len(set(staff_in)) != len(staff_in):
+        problems.append("같은 이름의 직원이 있습니다. 이름을 서로 다르게 적어 주십시오.")
+    if len(shifts_in) > MAX_SHIFTS:
+        problems.append(f"근무 시간대는 {MAX_SHIFTS}개 이하로 적어 주십시오 (지금 {len(shifts_in)}개).")
+    names = [_s(s["name"]) for s in shifts_in]
+    if len(set(names)) != len(names):
+        problems.append("같은 이름의 근무가 있습니다. 근무 이름을 서로 다르게 적어 주십시오.")
+
+    dropped: list[Dropped] = []
+    shifts: list[Shift] = []
+    for s, name in zip(shifts_in, names):
+        st, en = s.get("start"), s.get("end")
+        a, b = (parse_time(st), parse_time(en)) if (_s(st) or _s(en)) else (None, None)
+        if (_s(st) or _s(en)) and (a is None or b is None):
+            dropped.append(_dropped(f"{name}: {_s(st)}~{_s(en)}", "근무 시간을 읽지 못했습니다"))
+            a = b = None
+        try:
+            need = int(s.get("need") or 0)
+        except (TypeError, ValueError):
+            need = -1
+        if need < 0 or need > len(staff_in):
+            problems.append(f"「{name}」의 필요 인원은 0명 이상 직원 수({len(staff_in)}명) 이하로 적어 주십시오.")
+        shifts.append(Shift(name, a, b, need))
+    use_hours = all(s.minutes is not None for s in shifts)
+
+    ps, pe = _s(args.get("period_start")), _s(args.get("period_end"))
+    period = None
+    if ps or pe:
+        period = parse_period(ps, pe, today) if ps and pe else None
+        if period is None:
+            problems.append("기간은 시작일과 종료일을 YYYY-MM-DD 형태로 함께 적어 주십시오.")
+        else:
+            n = (period[1] - period[0]).days + 1
+            if n < 1:
+                problems.append("시작일이 종료일보다 늦습니다. 날짜를 고쳐 주십시오.")
+            elif n > MAX_DAYS:
+                problems.append(f"기간은 {MAX_DAYS}일 이하로 적어 주십시오 (지금 {n}일).")
+
+    rules: dict[tuple, Rule] = {}
+    for raw in _list(args.get("rules")):
+        if not isinstance(raw, dict):
+            continue
+        r = build_rule(raw, staff_in, set(names), period, use_hours, today)
+        if isinstance(r, Dropped):
+            dropped.append(r)
+            continue
+        if r.kind == "need" and r.value > len(staff_in):
+            problems.append(f"「{r.text}」: 필요 인원이 직원 수({len(staff_in)}명)보다 많습니다.")
+        rules[_sort_key(r)] = r
+    if problems:
+        return Notice("range", tuple(problems))
+
+    for t in _strs(args.get("other_requests")):
+        dropped.append(_dropped(t, REASON_RELATIVE if any(k in t for k in RELATIVE) else REASON_UNKNOWN_KIND))
+
+    if period:
+        days = tuple(Day(i, period[0] + datetime.timedelta(i), (period[0].weekday() + i) % 7)
+                     for i in range((period[1] - period[0]).days + 1))
+    else:
+        days = tuple(Day(i, None, i) for i in range(7))
+    need = {(d.index, s.name): s.need for d in days for s in shifts}
+    ordered = tuple(rules[k] for k in sorted(rules))
+    for r in ordered:
+        if r.kind != "need":
+            continue
+        for d in days:
+            if d.weekday in r.weekdays or d.date in r.dates:
+                for n in r.shifts or names:
+                    need[(d.index, n)] = r.value
+    return Problem(tuple(staff_in), tuple(shifts), days, need, ordered,
+                   tuple(sorted(set(dropped), key=lambda d: (d.text, d.reason))), use_hours)
+

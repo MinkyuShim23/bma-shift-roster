@@ -4,7 +4,7 @@ import datetime
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path.cwd()))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scenarios.scenarios import SCENARIOS
 from shift_roster.core import make_roster_text

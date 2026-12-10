@@ -1,0 +1,35 @@
+name: golden
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t roster .
+      - name: 기준 결과 만들기 (2회)
+        run: |
+          for d in out out2; do
+            docker run --rm -v "$PWD":/work -w /work -e PYTHONPATH=/work/src roster python scripts/make_golden.py --out /work/$d
+          done
+      - name: 두 결과 비교
+        run: diff -r out out2
+      - run: sha256sum out/*.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: golden
+          path: out
+      - name: 저장된 기준 결과와 비교
+        run: |
+          if ls scenarios/golden/*.md >/dev/null 2>&1; then
+            diff -r out scenarios/golden
+          fi
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run pytest -q

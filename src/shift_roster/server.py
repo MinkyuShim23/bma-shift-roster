@@ -96,11 +96,13 @@ def _roster_text_cached(args: dict) -> str:
     """작업 스레드에서 부른다. 같은 날 같은 인자의 글은 기억해 두고 다시 풀지 않는다."""
     today = datetime.datetime.now(ZoneInfo("Asia/Seoul")).date()
     key = today.isoformat() + json.dumps(args, ensure_ascii=False, sort_keys=True)
-    if key in _cache:
-        return _cache[key]
+    hit = _cache.get(key)
+    if hit is not None:
+        return hit
     with _solve_lock:
-        if key in _cache:
-            return _cache[key]
+        hit = _cache.get(key)
+        if hit is not None:
+            return hit
         text = make_roster_text(args, today)
         if ERROR_LINE not in text:
             _cache[key] = text

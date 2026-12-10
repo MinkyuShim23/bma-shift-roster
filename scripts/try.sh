@@ -24,7 +24,8 @@ BODY="${RESP%$'\n'*}"
 python3 -c '
 import json, sys
 status, golden, nn = sys.argv[1:4]
-raw = sys.stdin.read()[:-1]  # <<< 가 붙인 줄바꿈 1개를 뗀다
+sys.stdout.reconfigure(encoding="utf-8")
+raw = sys.stdin.buffer.read().decode("utf-8")[:-1]  # <<< 가 붙인 줄바꿈 1개를 뗀다
 if not status.startswith("2"):
     print(f"HTTP 오류 {status}: {raw[:300]}")
     sys.exit(1)

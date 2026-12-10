@@ -172,7 +172,7 @@ def resolve_name(name: str, staff: list[str]) -> str | None | bool:
 
 def _is_relative_period(text: str) -> bool:
     t = text.rstrip(".!?。 ")
-    if "날짜" in t and any(w in t for w in ("정해지지 않", "미정", "없")):
+    if "날짜" in t and any(w in t for w in ("정해지지 않", "미정", "날짜 없", "날짜가 없", "날짜는 없")):
         return True
     return len(t) <= 15 and RELATIVE.fullmatch(t) is not None
 
@@ -330,8 +330,8 @@ def _merge_who(rules: dict, staff: list[str]) -> dict:
         r = rs[0]
         if len(rs) > 1:
             who = tuple(sorted({w for x in rs for w in x.who}))
-            r = Rule(r.kind, who, r.shifts, r.weekdays, r.dates, r.value, r.strict, r.partners,
-                     _rule_text(r.kind, who, r.shifts, r.value, r.strict, r.partners, _pre(r.kind, who, staff),
+            r = Rule(r.kind, who, r.shifts, r.weekdays, r.dates, r.value, r.strict, (),
+                     _rule_text(r.kind, who, r.shifts, r.value, r.strict, (), _pre(r.kind, who, staff),
                                 _days_label(r.weekdays, r.dates)))
         out[_sort_key(r)] = r
     return out

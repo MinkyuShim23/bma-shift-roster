@@ -426,8 +426,9 @@ def test_more_relative_periods_get_a_hint(text):
     assert p.dropped[0].reason == RELATIVE_HINT
 
 
-def test_long_rule_sentence_with_relative_word_is_not_a_period():
-    p = normalize(base(other_requests=["다음 주에 민수는 쉬어요"]), T)
+@pytest.mark.parametrize("text", ["다음 주에 민수는 쉬어요", "12월 25일 날짜에는 민수 없이 짜 줘"])
+def test_long_rule_sentence_with_relative_word_is_not_a_period(text):
+    p = normalize(base(other_requests=[text]), T)
     assert p.dropped[0].reason == "이 도구가 다루지 않는 조건입니다"
 
 

@@ -45,3 +45,13 @@ def test_schema_mentions_need_default_and_no_sequence_who():
     assert "ShiftArg" in str(tool.inputSchema["properties"]["shifts"])
     line = next(x for x in tool.description.split("\n") if "no_sequence:" in x)
     assert "who 는 쓰지 않는다. 모든 직원에게 적용한다" in line
+
+def test_numeric_strings_are_read_as_numbers():
+    out = call({"staff": STAFF, "shifts": [{"name": "오픈", "start": "07:00", "end": "15:00", "need": "1"}],
+                "period_start": "2026-12-14", "period_end": "2026-12-20",
+                "rules": [{"kind": "max_days_week", "who": ["전원"], "value": "4"},
+                          {"kind": "need", "weekdays": ["화"], "value": "0"},
+                          {"kind": "max_consecutive", "value": "2.5"}]})
+    assert "| 모두: 한 주(월-일) 4일까지 | 지킴 |" in out and "| 화: 0명 | 지킴 |" in out
+    assert "| 12/15(화) | - |" in out
+    assert "- 「연속 근무 상한」: 0 이상의 정수가 필요합니다" in out

@@ -207,7 +207,23 @@ def _roster(problem: Problem, built: Built, solver: cp_model.CpSolver) -> Roster
     }
 
 
+def _key(roster: Roster) -> tuple:
+    return tuple(sorted(roster.items()))
+
+
 def solve(problem: Problem) -> Roster:
+    """같은 입력에 같은 근무표를 내기 위한 확인. 풀이를 두 번 하고 같으면 그 근무표를 낸다.
+    다르면 세 번째 풀이를 하고 두 번 나온 근무표를 낸다. 셋이 모두 다르면 _key 가 가장 작은 근무표를 낸다."""
+    first, second = _solve_once(problem), _solve_once(problem)
+    if first == second:
+        return first
+    third = _solve_once(problem)
+    if third in (first, second):
+        return third
+    return min((first, second, third), key=_key)
+
+
+def _solve_once(problem: Problem) -> Roster:
     """1단계 모자란 인원, 못 지킨 fixed, 아무도 없는 칸, 2단계 고른 배분, 3단계 동률 가중치. 앞 단계의 값은 고정한다.
     2·3단계가 해를 못 찾으면 앞 단계의 근무표를 낸다. 1단계만 실패할 수 있다."""
     built = build(problem)

@@ -46,15 +46,29 @@ def _as_list(v):
 
 
 StrList = Annotated[list[str], BeforeValidator(_as_list)]
+
+
+def _as_number(v):
+    """숫자로 읽히는 글은 숫자로 (정수이면 int). 그 밖의 값은 그대로."""
+    if not isinstance(v, str):
+        return v
+    try:
+        f = float(v)
+    except ValueError:
+        return v
+    return int(f) if f.is_integer() else f
+
+
 # 숫자가 아닌 값도 그대로 넘겨 정리 단계가 「반영하지 못한 조건」으로 적는다. 스키마는 숫자로 둔다
-Number = Annotated[Any, WithJsonSchema({"anyOf": [{"type": "number"}, {"type": "null"}]})]
+Number = Annotated[Any, BeforeValidator(_as_number), WithJsonSchema({"anyOf": [{"type": "number"}, {"type": "null"}]})]
 
 
 class ShiftArg(BaseModel):
     name: str = Field(description="근무 이름. 사용자가 쓴 글자 그대로. 예: 오픈, 마감, 나이트")
     start: str | None = Field(default=None, description="시작 시각 HH:MM. 예: 07:00. 사용자가 적지 않았으면 비운다")
     end: str | None = Field(default=None, description="끝 시각 HH:MM. 예: 15:00. 사용자가 적지 않았으면 비운다")
-    need: int = Field(default=1, description="한 칸에 필요한 인원. 예: 2. 사용자가 인원을 적지 않았으면 1")
+    need: Annotated[int, BeforeValidator(_as_number)] = Field(
+        default=1, description="한 칸에 필요한 인원. 예: 2. 사용자가 인원을 적지 않았으면 1")
 
 
 class RuleArg(BaseModel):

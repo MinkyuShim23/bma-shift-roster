@@ -248,7 +248,7 @@ def test_later_stage_without_solution_falls_back(monkeypatch, failing_stage):
 
     monkeypatch.setattr(solve_module, "_solve", fake)
     p = _problem(SCENARIOS[0]["args"])
-    r = solve(p)
+    r = solve_module._solve_once(p)
     assert len(calls) == failing_stage
     assert set(r) == set(p.need) and hard_violations(p, r) == []
     assert all(len(v) <= p.need[k] for k, v in r.items())
@@ -298,3 +298,25 @@ def test_minute_level_shift_lengths_run_in_time():
     r = solve(p)
     assert time.perf_counter() - t < 10
     assert hard_violations(p, r) == []
+
+def _fake_runs(monkeypatch, rosters):
+    calls = []
+
+    def fake(problem):
+        calls.append(1)
+        return rosters[len(calls) - 1]
+
+    monkeypatch.setattr(solve_module, "_solve_once", fake)
+    return calls
+
+
+A = {(0, "오픈"): ("민수",)}
+B = {(0, "오픈"): ("지영",)}
+C = {(0, "오픈"): ("서준",)}
+
+
+@pytest.mark.parametrize("runs, want, n", [([A, A], A, 2), ([A, B, A], A, 3), ([A, B, B], B, 3),
+                                           ([B, C, A], A, 3), ([C, A, B], A, 3)])
+def test_solve_returns_the_roster_seen_twice_or_the_smallest(monkeypatch, runs, want, n):
+    calls = _fake_runs(monkeypatch, runs)
+    assert solve(None) == want and len(calls) == n

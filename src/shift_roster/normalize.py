@@ -234,6 +234,8 @@ def build_rule(raw, staff, shift_names, period, use_hours) -> list[Rule | Droppe
         partners = [p for p in partners if p not in who]
         if not partners:
             return fail("함께할 사람을 적어 주십시오")
+    if kind == "needs_partner" and who and set(who) <= set(partners):  # 모두가 스스로 지키는 빈 조건
+        return fail("함께할 사람을 적어 주십시오")
     everyone = bool(who) and set(who) == set(staff) and kind != "apart"
     if kind == "apart":
         if len(who) != 2:
@@ -267,7 +269,7 @@ def build_rule(raw, staff, shift_names, period, use_hours) -> list[Rule | Droppe
             return fail("날짜를 읽지 못했습니다")
         (outside if isinstance(dd, str) else dates).append(dd)
     dates = tuple(sorted(set(dates)))
-    outside = list(dict.fromkeys(outside))
+    outside = sorted(set(outside), key=lambda t: [int(x) for x in re.findall(r"\d+", t)])
     if kind in DATE_KINDS and not weekdays and not dates and not outside:
         return fail("요일이나 날짜가 필요합니다")
     value = None

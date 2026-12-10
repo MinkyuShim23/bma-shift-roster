@@ -234,7 +234,7 @@ def test_person_rows_list_empty_slots_in_one_line():
     shorts = shortages(p, {})
     out = report._build(p, {}, check(p, {}), shorts, 5)
     head = ", ".join(f"12/{d} {n} 1" for d in range(1, 6) for n in ("오픈", "마감"))
-    assert f"빈 칸과 이유:\n- 빈 칸 30개: {head} 외 20개\n" in out
+    assert f"빈 칸과 이유:\n- 빈 칸 30개: {head} 외 20곳\n" in out
 
 
 def test_short_week_overload_still_gives_roster():

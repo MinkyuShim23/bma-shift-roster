@@ -314,3 +314,18 @@ def test_needs_partner_drops_self():
                               rule("needs_partner", who=["지영"], partners=["지영이"])]), T)
     assert [r.partners for r in p.rules] == [("민수",)]
     assert [(d.text, d.reason) for d in p.dropped] == [("함께 근무: 지영", "함께할 사람을 적어 주십시오")]
+
+def test_needs_partner_with_every_who_in_partners_is_dropped():
+    p = normalize(base(rules=[rule("needs_partner", who=["민수", "지영"], partners=["민수", "지영"]),
+                              rule("needs_partner", who=["전원"], partners=["민수"])]), T)
+    assert [r.text for r in p.rules] == ["모두: 민수 중 1명과 함께"]
+    assert [(d.text, d.reason) for d in p.dropped] == [("함께 근무: 민수·지영", "함께할 사람을 적어 주십시오")]
+
+
+def test_outside_dates_are_sorted_in_dropped_text():
+    texts = set()
+    for dates in (["2027-01-05", "12-30"], ["12-30", "2027-01-05"]):
+        p = normalize(base(period_start="2026-12-21", period_end="2026-12-27",
+                           rules=[rule("unavailable", who=["민수"], dates=dates)]), T)
+        texts.add(p.dropped[0].text)
+    assert texts == {"민수: 12/30·2027-01-05 근무 불가"}

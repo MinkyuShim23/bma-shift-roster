@@ -204,7 +204,7 @@ def _shortage_line(problem: Problem, shorts: list[Shortage], person_rows: bool) 
         return [f"{head}: 근무표에 「(n명 부족)」으로 표시"]
     slots = [f"{problem.days[sh.day].date.month}/{problem.days[sh.day].date.day} {_t(sh.shift)} {sh.need - sh.got}"
              for sh in shorts]
-    rest = f" 외 {len(slots) - MAX_EMPTY}개" if len(slots) > MAX_EMPTY else ""
+    rest = f" 외 {len(slots) - MAX_EMPTY}곳" if len(slots) > MAX_EMPTY else ""
     return [f"{head}: {', '.join(slots[:MAX_EMPTY])}{rest}"]
 
 

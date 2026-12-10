@@ -1,16 +1,21 @@
 """CP-SAT 모델과 풀이."""
 from __future__ import annotations
 
+import hashlib
+import math
 from dataclasses import dataclass
 
 from ortools.sat.python import cp_model
 
-from .model import Problem, Roster
+from .model import WEEKDAYS, Day, Problem, Roster
 
 SEED = 0
 WORKERS = 1
 STAGE1_TIME = 2.0  # max_deterministic_time
+STAGE2_TIME = 2.0  # max_deterministic_time. 잰 값: Task 5 보고서
+STAGE3_TIME = 0.5  # max_deterministic_time
 EMPTY_WEIGHT = 1000  # 1단계: 빈 칸 1개가 못 지킨 fixed 1개보다 무겁다
+TIE_MOD = 997  # 3단계 동률 가중치는 1..997
 
 
 @dataclass
@@ -40,8 +45,6 @@ def build(problem: Problem) -> Built:
     days = range(len(problem.days))
     shifts = [s.name for s in problem.shifts]
     x = {(n, d, s): m.new_bool_var(f"x_{n}_{d}_{s}") for n in staff for d in days for s in shifts}
-    for v in x.values():
-        m.add_hint(v, 0)  # 빈 근무표는 늘 조건을 지키므로 첫 해가 바로 있다
 
     # 기본 규칙: 한 사람은 하루에 한 근무. 한 칸의 인원은 need 이하.
     for n in staff:
@@ -120,6 +123,69 @@ def _solve(built: Built, time: float) -> cp_model.CpSolver:
     return solver
 
 
+def tie_weight(name: str, day: Day, shift: str) -> int:
+    key = f"{name}|{day.date.isoformat() if day.date else WEEKDAYS[day.weekday]}|{shift}"
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % TIE_MOD + 1
+
+
+def _spread(m: cp_model.CpModel, qs: list, top: int, pairs: list) -> tuple[cp_model.LinearExprT, int]:
+    """모든 두 사람 쌍의 |q_p - q_r| 합과 그 최댓값. top 은 q_p 하나의 최댓값.
+    pairs 에 (차이 변수, q_p - q_r) 를 더한다 (hint 용)."""
+    devs = []
+    for i, a in enumerate(qs):
+        for b in qs[i + 1:]:
+            dev = m.new_int_var(0, top, "")
+            m.add_abs_equality(dev, a - b)
+            devs.append(dev)
+            pairs.append((dev, a - b))
+    return sum(devs), len(devs) * top
+
+
+def _fairness(problem: Problem, built: Built) -> tuple[cp_model.LinearExprT, int, list]:
+    """100 * 근무량 편차 + 10 * 주말 편차 + 근무 종류 편차. 식, 최댓값, 차이 변수 쌍을 돌려준다."""
+    m, x = built.model, built.x
+    staff = sorted(problem.staff)
+    days = range(len(problem.days))
+    shifts = [s.name for s in problem.shifts]
+    if problem.use_hours:
+        g = math.gcd(*(s.minutes for s in problem.shifts))
+        unit = {s.name: s.minutes // g for s in problem.shifts}
+    else:
+        unit = dict.fromkeys(shifts, 1)
+    weekend = [d for d in days if problem.days[d].weekday >= 5]
+    pairs: list = []
+
+    work, work_max = _spread(
+        m, [sum(unit[s] * x[n, d, s] for d in days for s in shifts) for n in staff],
+        len(problem.days) * max(unit.values()), pairs)
+    wend, wend_max = _spread(
+        m, [sum(x[n, d, s] for d in weekend for s in shifts) for n in staff], len(weekend), pairs)
+    kind, kind_max = 0, 0
+    for s in shifts:
+        e, top = _spread(m, [sum(x[n, d, s] for d in days) for n in staff], len(problem.days), pairs)
+        kind, kind_max = kind + e, kind_max + top
+    return 100 * work + 10 * wend + kind, 100 * work_max + 10 * wend_max + kind_max, pairs
+
+
+def _stage(built: Built, objective, top: int, time: float, hint: dict) -> cp_model.CpSolver:
+    """hint (변수 -> 값) 를 주고 objective 를 최소화한다."""
+    assert top < 2**62
+    m = built.model
+    m.clear_hints()
+    for v, value in hint.items():
+        m.add_hint(v, value)
+    m.minimize(objective)
+    return _solve(built, time)
+
+
+def _all_values(m: cp_model.CpModel, solver: cp_model.CpSolver) -> dict:
+    """모델의 모든 변수의 값. 다음 단계에 완전한 해를 hint 로 준다."""
+    return {
+        v: solver.value(v)
+        for v in map(m.get_int_var_from_proto_index, range(len(m.proto.variables)))
+    }
+
+
 def _roster(problem: Problem, built: Built, solver: cp_model.CpSolver) -> Roster:
     return {
         (d.index, s.name): tuple(n for n in problem.staff if solver.value(built.x[n, d.index, s.name]))
@@ -128,6 +194,22 @@ def _roster(problem: Problem, built: Built, solver: cp_model.CpSolver) -> Roster
 
 
 def solve(problem: Problem) -> Roster:
+    """1단계 빈 칸과 못 지킨 fixed, 2단계 고른 배분, 3단계 동률 가중치. 앞 단계의 값은 고정한다."""
     built = build(problem)
-    built.model.minimize(EMPTY_WEIGHT * built.empty + built.unmet)
-    return _roster(problem, built, _solve(built, STAGE1_TIME))
+    m, x = built.model, built.x
+
+    # 빈 근무표는 늘 조건을 지키므로 1단계의 hint 는 모두 0.
+    first = _stage(built, EMPTY_WEIGHT * built.empty + built.unmet,
+                   EMPTY_WEIGHT * sum(problem.need.values()) + len(x), STAGE1_TIME, dict.fromkeys(x.values(), 0))
+    m.add(built.empty == first.value(built.empty))
+    m.add(built.unmet == first.value(built.unmet))
+
+    hint = _all_values(m, first)
+    fair, fair_top, pairs = _fairness(problem, built)
+    hint.update((dev, abs(first.value(diff))) for dev, diff in pairs)
+    second = _stage(built, fair, fair_top, STAGE2_TIME, hint)
+    m.add(fair == second.value(fair))
+
+    tie = sum(tie_weight(n, problem.days[d], s) * v for (n, d, s), v in x.items())
+    third = _stage(built, tie, TIE_MOD * len(x), STAGE3_TIME, _all_values(m, second))
+    return _roster(problem, built, third)

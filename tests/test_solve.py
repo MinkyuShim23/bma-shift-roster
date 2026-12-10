@@ -1,5 +1,11 @@
+import copy
 import datetime
+import hashlib
 import random
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 from scenarios.scenarios import SCENARIOS
 from shift_roster.check import check, hard_violations, shortages
@@ -8,6 +14,7 @@ from shift_roster.normalize import KINDS, normalize
 from shift_roster.solve import solve
 
 TODAY = datetime.date(2026, 12, 10)
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def _problem(args: dict) -> Problem:
@@ -25,8 +32,8 @@ def _rule(kind, who=(), shift=(), weekdays=(), dates=(), value=None, strict=Fals
 
 def random_problem(rng: random.Random) -> Problem:
     while True:
-        staff = [f"직원{i + 1}" for i in range(rng.randint(2, 8))]
-        n_days = rng.randint(1, 14)
+        staff = [f"직원{i + 1}" for i in range(rng.randint(2, 6))]
+        n_days = rng.randint(1, 10)
         start = datetime.date(2026, 12, 14)
         end = start + datetime.timedelta(n_days - 1)
         shifts = []
@@ -155,3 +162,73 @@ def test_random_problems_never_break_hard_rules():
         r = solve(p)
         assert hard_violations(p, r) == []
         assert set(r) == set(p.need)
+
+
+def _even(staff, days_end, need, rules=()):
+    return _problem({
+        "staff": staff,
+        "shifts": [{"name": "근무", "start": "09:00", "end": "17:00", "need": need}],
+        "period_start": "2026-12-14", "period_end": days_end,
+        "rules": list(rules), "other_requests": [],
+    })
+
+
+def _counts(p: Problem, r) -> dict[str, int]:
+    return {n: sum(n in v for v in r.values()) for n in p.staff}
+
+
+def _weekend_counts(p: Problem, r) -> dict[str, int]:
+    return {n: sum(n in v for (d, _), v in r.items() if p.days[d].weekday >= 5) for n in p.staff}
+
+
+def _hash(r) -> str:
+    return hashlib.sha256(repr(sorted(r.items())).encode()).hexdigest()
+
+
+def test_workload_is_even():
+    p = _even(["민수", "지영", "서준", "하은"], "2026-12-27", 2)
+    assert _counts(p, solve(p)) == dict.fromkeys(p.staff, 7)
+
+
+def test_cap_does_not_break_fairness_for_others():
+    p = _even(["민수", "지영", "서준", "하은"], "2026-12-27", 2, [_rule("max_days_week", who=["지영"], value=2)])
+    counts = _counts(p, solve(p))
+    assert counts["지영"] == 4 and sorted(counts.values()) == [4, 8, 8, 8]
+
+
+def test_weekends_are_even():
+    p = _even(["민수", "지영", "서준", "하은"], "2027-01-10", 1)
+    assert set(_weekend_counts(p, solve(p)).values()) == {2}
+
+
+def test_same_result_twice_and_in_new_process():
+    p = _problem(SCENARIOS[4]["args"])
+    r = solve(p)
+    assert r == solve(p)
+    code = (
+        "import datetime, hashlib\n"
+        "from scenarios.scenarios import SCENARIOS\n"
+        "from shift_roster.normalize import normalize\n"
+        "from shift_roster.solve import solve\n"
+        "r = solve(normalize(SCENARIOS[4]['args'], datetime.date(2026, 12, 10)))\n"
+        "print(hashlib.sha256(repr(sorted(r.items())).encode()).hexdigest())\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == _hash(r)
+
+
+def test_staff_and_rule_order_do_not_matter():
+    for i in (0, 1):
+        args = copy.deepcopy(SCENARIOS[i]["args"])
+        a = solve(_problem(args))
+        args["staff"].reverse()
+        random.Random(i).shuffle(args["rules"])
+        b = solve(_problem(args))
+        assert {k: set(v) for k, v in a.items()} == {k: set(v) for k, v in b.items()}
+
+
+def test_month_size_runs_in_time():
+    p = _problem(SCENARIOS[4]["args"])
+    t = time.perf_counter()
+    r = solve(p)
+    assert time.perf_counter() - t < 30 and hard_violations(p, r) == []

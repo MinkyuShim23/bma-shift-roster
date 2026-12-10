@@ -17,8 +17,8 @@ EMPTY_WEIGHT = 1000  # 1단계: 빈 칸 1개가 못 지킨 fixed 1개보다 무�
 class Built:
     model: cp_model.CpModel
     x: dict[tuple[str, int, str], cp_model.IntVar]  # (이름, 날 index, 근무 이름) -> 0/1
-    empty: cp_model.LinearExpr  # 모든 칸의 모자란 인원 합
-    unmet: cp_model.LinearExpr  # 못 지킨 fixed 배치 수
+    empty: cp_model.LinearExprT  # 모든 칸의 모자란 인원 합
+    unmet: cp_model.LinearExprT  # 못 지킨 fixed 배치 수 (fixed 가 없으면 정수 0)
 
 
 def _matches(problem: Problem, rule, d: int) -> bool:
@@ -40,6 +40,8 @@ def build(problem: Problem) -> Built:
     days = range(len(problem.days))
     shifts = [s.name for s in problem.shifts]
     x = {(n, d, s): m.new_bool_var(f"x_{n}_{d}_{s}") for n in staff for d in days for s in shifts}
+    for v in x.values():
+        m.add_hint(v, 0)  # 빈 근무표는 늘 조건을 지키므로 첫 해가 바로 있다
 
     # 기본 규칙: 한 사람은 하루에 한 근무. 한 칸의 인원은 need 이하.
     for n in staff:

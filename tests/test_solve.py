@@ -58,9 +58,8 @@ def random_problem(rng: random.Random) -> Problem:
             elif kind == "max_days_week":
                 r = _rule(kind, who=rng.choice([[], ["전원"], some(staff)]), value=rng.randint(0, 7))
             elif kind == "max_hours_week":
-                strict = rng.random() < 0.5  # 「0시간 미만」은 빈 근무표도 못 지킨다
-                r = _rule(kind, who=rng.choice([[], some(staff)]), value=rng.randint(int(strict), 50),
-                          strict=strict)
+                r = _rule(kind, who=rng.choice([[], some(staff)]), value=rng.randint(0, 50),
+                          strict=rng.random() < 0.5)
             elif kind == "max_consecutive":
                 r = _rule(kind, who=rng.choice([[], some(staff, 1, 1)]), shift=some(names, 0, 1),
                           value=rng.randint(0, 5))
@@ -142,6 +141,11 @@ def test_never_over_need():
     r = solve(p)
     assert all(len(v) <= p.need[k] for k, v in r.items())
     assert hard_violations(p, r) == []
+
+
+def test_same_problem_same_roster():
+    p = _problem(SCENARIOS[4]["args"])
+    assert solve(p) == solve(p)
 
 
 def test_random_problems_never_break_hard_rules():

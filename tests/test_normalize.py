@@ -73,6 +73,13 @@ def test_unreadable_time_is_dropped():
     assert p.use_hours is False and "근무 시간을 읽지 못했습니다" in p.dropped[0].reason
 
 
+def test_unsatisfiable_limit_is_dropped():
+    p = normalize(base(rules=[rule("max_hours_week", who=["민수"], value=0, strict=True),
+                              rule("max_hours_week", who=["지영"], value=0)]), T)
+    assert [r.text for r in p.rules] == ["지영: 한 주(월~일) 0시간까지"]
+    assert [d.reason for d in p.dropped] == ["지킬 수 없는 조건입니다"]
+
+
 def test_max_hours_needs_times():
     p = normalize(base(shifts=[shift("오픈", None, None, 1)], rules=[rule("max_hours_week", who=["민수"], value=20)]), T)
     assert p.rules == () and p.dropped[0].reason == "근무 시간이 필요합니다"

@@ -17,6 +17,7 @@ KINDS = (
 HONORIFICS = ("이", "가", "는", "은", "씨", "님", "이는", "이가", "간호사", "쌤", "선생님", "매니저", "점장")
 RELATIVE = ("다음 주", "이번 주", "다음 달", "이번 달", "내일", "모레")
 REASON_UNKNOWN_KIND = "이 도구가 다루지 않는 조건입니다"
+REASON_UNSATISFIABLE = "지킬 수 없는 조건입니다"
 REASON_NO_PERIOD = "기간을 날짜로 적어야 반영할 수 있습니다"
 REASON_RELATIVE = "기간을 날짜로 적어 주십시오 (예: 2026-12-14부터 2026-12-20까지)"
 USAGE = (
@@ -248,6 +249,8 @@ def build_rule(raw, staff, shift_names, period, use_hours, today) -> Rule | Drop
     if kind == "max_hours_week" and not use_hours:
         return fail("근무 시간이 필요합니다")
     strict = bool(raw.get("strict")) and kind == "max_hours_week"
+    if strict and value <= 0:  # 「0시간 미만」은 빈 근무표도 지키지 못한다
+        return fail(REASON_UNSATISFIABLE)
     pre = ("" if kind == "max_consecutive" else "모두: ") if everyone else f"{'·'.join(who)}: "
     return Rule(
         kind, who, tuple(shifts), weekdays, dates, value, strict, tuple(sorted(set(partners))),

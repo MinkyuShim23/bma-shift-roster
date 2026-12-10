@@ -1,0 +1,220 @@
+"""Markdown 보고서와 안내문. 글 전체가 같은 입력에 같은 글자로 나와야 한다."""
+from __future__ import annotations
+
+from .model import MAX_REPORT, WEEKDAYS, Check, Notice, Problem, Roster, Shift, Shortage
+
+TITLE_USAGE = "# 우리 가게 근무표 사용법"
+TITLE_RANGE = "# 입력을 확인해 주십시오"
+TITLE_ERROR = "# 근무표를 만들지 못했습니다"
+TITLE_SPLIT = "# 근무표를 나눠서 만들어야 합니다"
+
+USAGE = "\n".join([
+    TITLE_USAGE,
+    "",
+    "직원과 근무 시간대, 인원, 조건을 문장으로 적으면 근무표를 만들어 드립니다.",
+    "만든 근무표가 조건을 지켰는지 점검표로 함께 드립니다.",
+    "",
+    "다음 4가지를 적어 주십시오.",
+    "- 직원 이름",
+    "- 근무 시간대와 필요 인원",
+    "- 기간 (시작일과 종료일)",
+    "- 조건 (쉬는 날, 주 최대 근무일 등)",
+    "",
+    "예시: 2026년 12월 14일부터 12월 20일까지 카페 근무표 짜 줘. 직원은 민수, 지영, 서준, 하은, 도윤. "
+    "오픈 07시-15시 1명, 마감 15시-23시 2명. 민수는 화요일 목요일 불가. 지영이는 주 20시간까지. "
+    "마감한 다음 날 오픈은 넣지 말아 줘.",
+    "",
+    "근무 시간이나 수당이 맞는지는 판단하지 않습니다.",
+])
+
+BASIS = (
+    "- 한 사람은 하루에 한 근무만 합니다. 근무량, 주말 근무, 근무 종류를 고르게 나눴습니다.",
+    "- 이 표는 입력한 조건만 반영합니다. 근로시간과 수당에 관한 판단은 하지 않습니다.",
+)
+FENCE = "`" * 3
+FULLWIDTH_DIGITS = "０１２３４５６７８９"
+SHIFT_DIGITS = "１２３４"
+OFF = "－"
+
+
+def _clean(text: str) -> str:
+    return text.replace("~", "-")
+
+
+def render_notice(notice: Notice) -> str:
+    if notice.kind == "usage":
+        return _clean(USAGE)
+    if notice.kind == "range":
+        return _clean("\n".join([TITLE_RANGE, "", *(f"- {line}" for line in notice.lines)]))
+    return _clean("\n".join([TITLE_ERROR, "", *notice.lines]))
+
+
+def _split_notice(problem: Problem) -> str:
+    return "\n".join([
+        TITLE_SPLIT, "",
+        f"결과가 길어 한 번에 보여 드릴 수 없습니다 ({len(problem.days)}일, 직원 {len(problem.staff)}명). "
+        "기간을 둘로 나누어 두 번 요청해 주십시오.",
+    ])
+
+
+def _day_label(problem: Problem, d: int) -> str:
+    day = problem.days[d]
+    if day.date is None:
+        return WEEKDAYS[day.weekday]
+    return f"{day.date.month}/{day.date.day}({WEEKDAYS[day.weekday]})"
+
+
+def _title(problem: Problem) -> str:
+    first, last = problem.days[0], problem.days[-1]
+    if first.date is None:
+        return "# 근무표: 1주 (월-일)"
+    year = f"{last.date.year}-" if last.date.year != first.date.year else ""
+    return (f"# 근무표: {first.date.isoformat()}({WEEKDAYS[first.weekday]})부터 "
+            f"{year}{last.date.month:02d}-{last.date.day:02d}({WEEKDAYS[last.weekday]})까지")
+
+
+def _shift_header(s: Shift) -> str:
+    if s.start is None or s.end is None:
+        return s.name
+    if s.start % 60 == 0 and s.end % 60 == 0:
+        return f"{s.name} {s.start // 60:02d}-{s.end // 60:02d}"
+    return f"{s.name} {s.start // 60:02d}:{s.start % 60:02d}-{s.end // 60:02d}:{s.end % 60:02d}"
+
+
+def _members(roster: Roster, d: int, shift: str) -> tuple[str, ...]:
+    return roster.get((d, shift), ())
+
+
+def _cell(problem: Problem, roster: Roster, d: int, shift: str) -> str:
+    need = problem.need[(d, shift)]
+    if need == 0:
+        return "-"
+    names = list(_members(roster, d, shift))
+    if len(names) < need:
+        names.append(f"({need - len(names)}명 부족)")
+    return ", ".join(names)
+
+
+def _date_rows(problem: Problem, roster: Roster) -> list[str]:
+    lines = ["| " + " | ".join(["날짜", *(_shift_header(s) for s in problem.shifts)]) + " |",
+             "| " + " | ".join(["---"] * (len(problem.shifts) + 1)) + " |"]
+    for day in problem.days:
+        cells = [_cell(problem, roster, day.index, s.name) for s in problem.shifts]
+        lines.append("| " + " | ".join([_day_label(problem, day.index), *cells]) + " |")
+    return lines
+
+
+def _fullwidth(n: int) -> str:
+    return "".join(FULLWIDTH_DIGITS[int(c)] for c in str(n))
+
+
+def _person_rows(problem: Problem, roster: Roster) -> list[str]:
+    names = [s.name for s in problem.shifts]
+    if len({n[0] for n in names}) == len(names):
+        symbol = {n: n[0] for n in names}
+    else:
+        symbol = {n: SHIFT_DIGITS[i] for i, n in enumerate(names)}
+    width = max(len(n) for n in problem.staff)
+    prefix = "　" * width + " "
+    dates = [d.date for d in problem.days]
+    lines = [
+        prefix + "".join(_fullwidth(x.day // 10) for x in dates),
+        prefix + "".join(_fullwidth(x.day % 10) for x in dates),
+        prefix + "".join(WEEKDAYS[d.weekday] for d in problem.days),
+    ]
+    for person in problem.staff:
+        marks = []
+        for day in problem.days:
+            worked = [n for n in names if person in _members(roster, day.index, n)]
+            marks.append(symbol[worked[0]] if worked else OFF)
+        lines.append(person + "　" * (width - len(person)) + " " + "".join(marks))
+    legend = ", ".join([*(f"{symbol[n]}={n}" for n in names), f"{OFF}=쉼"])
+    return [FENCE, *lines, FENCE, f"기호: {legend}"]
+
+
+def _hours(minutes: int) -> str:
+    h = minutes / 60
+    return str(int(h)) if h == int(h) else f"{h:.1f}"
+
+
+def _totals(problem: Problem, roster: Roster, by_shift: bool) -> list[str]:
+    head = ["이름", "근무일", *(["시간"] if problem.use_hours else []), "주말"]
+    if by_shift:
+        head += [s.name for s in problem.shifts]
+    lines = ["| " + " | ".join(head) + " |", "| " + " | ".join(["---"] * len(head)) + " |"]
+    for person in problem.staff:
+        counts = {s.name: 0 for s in problem.shifts}
+        worked, weekend, minutes = set(), 0, 0
+        for day in problem.days:
+            for s in problem.shifts:
+                if person in _members(roster, day.index, s.name):
+                    counts[s.name] += 1
+                    minutes += s.minutes or 0
+                    if day.index not in worked and day.weekday >= 5:
+                        weekend += 1
+                    worked.add(day.index)
+        row = [person, str(len(worked)), *([_hours(minutes)] if problem.use_hours else []), str(weekend)]
+        if by_shift:
+            row += [str(counts[s.name]) for s in problem.shifts]
+        lines.append("| " + " | ".join(row) + " |")
+    return lines
+
+
+def _rule_checks(checks: list[Check], compact: bool) -> list[str]:
+    rules = checks[2:]
+    if not rules:
+        return ["- 없음"]
+    kept = sum(1 for c in rules if c.ok)
+    shown = [c for c in rules if not c.ok] if compact else rules
+    lines = []
+    if shown:
+        lines += ["| 조건 | 결과 |", "| --- | --- |"]
+        lines += [f"| {c.text} | {'지킴' if c.ok else f'못 지킴 ({c.where})'} |" for c in shown]
+    if compact:
+        lines.append(f"- 지킨 조건 {kept}개")
+    return lines
+
+
+def _shortage_lines(problem: Problem, shorts: list[Shortage]) -> list[str]:
+    lines = []
+    for sh in shorts:
+        why = f" ({', '.join(sh.reasons)})" if sh.reasons else ""
+        lines.append(f"- {_day_label(problem, sh.day)} {sh.shift}: {sh.need}명 필요, {sh.got}명 배치{why}")
+    return lines
+
+
+def _summary(problem: Problem, roster: Roster, checks: list[Check]) -> str:
+    slots = sum(problem.need.values())
+    filled = sum(len(_members(roster, d.index, s.name)) for d in problem.days for s in problem.shifts)
+    rules = checks[2:]
+    tail = (f"조건 {len(rules)}개 중 {sum(1 for c in rules if c.ok)}개를 지켰습니다."
+            if rules else "조건은 없습니다.")
+    return f"**요약**: 직원 {len(problem.staff)}명. 근무 칸 {slots}개 중 {filled}개를 채웠습니다. {tail}"
+
+
+def _build(problem: Problem, roster: Roster, checks: list[Check], shorts: list[Shortage], level: int) -> str:
+    roster_lines = _date_rows(problem, roster) if len(problem.days) <= 14 else _person_rows(problem, roster)
+    dropped = [f"- 「{d.text}」: {d.reason}" for d in problem.dropped] or ["- 없음"]
+    parts = [
+        [_title(problem)],
+        [_summary(problem, roster, checks)],
+        ["## 1. 근무표", *roster_lines],
+        ["## 2. 사람별 합계", *_totals(problem, roster, by_shift=level < 3)],
+        ["## 3. 조건 점검", *_rule_checks(checks, compact=level >= 2), *_shortage_lines(problem, shorts)],
+        ["## 4. 반영하지 못한 조건", *dropped],
+        ["## 5. 기준", *(BASIS[1:] if level >= 1 else BASIS)],
+    ]
+    return "\n\n".join("\n".join(p) for p in parts)
+
+
+def render(problem: Problem, roster: Roster, checks: list[Check], shorts: list[Shortage]) -> str:
+    broken = [c for c in checks if c.hard and not c.ok]
+    if broken:
+        lines = ["지켜야 하는 조건을 어기는 배치가 나와 근무표를 내지 않습니다.",
+                 *(f"- {c.text}: {c.where}" for c in broken)]
+        return render_notice(Notice("error", tuple(lines)))
+    for level in range(4):
+        text = _clean(_build(problem, roster, checks, shorts, level))
+        if len(text) <= MAX_REPORT:
+            return text
+    return _clean(_split_notice(problem))

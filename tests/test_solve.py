@@ -99,14 +99,14 @@ def test_fills_everything_and_keeps_hard_rules():
 
 
 def test_shortage_instead_of_failure():
-    p = _problem(SCENARIOS[2]["args"])
+    p = _problem(SCENARIOS[1]["args"])
     r = solve(p)
     assert hard_violations(p, r) == []
     assert sum(s.need - s.got for s in shortages(p, r)) == 6
 
 
 def test_fixed_is_honored_when_possible():
-    p = _problem(SCENARIOS[1]["args"])
+    p = _problem(SCENARIOS[3]["args"])
     assert "다솜" in solve(p)[(5, "오후")]
 
 
@@ -221,7 +221,7 @@ def test_same_result_twice_and_in_new_process():
 
 
 def test_staff_and_rule_order_do_not_matter():
-    for i in (0, 1):
+    for i in (0, 3):
         args = copy.deepcopy(SCENARIOS[i]["args"])
         a = solve(_problem(args))
         args["staff"].reverse()
@@ -278,7 +278,7 @@ def test_largest_size_runs_in_time():
 
 
 def test_every_slot_gets_someone_when_short():
-    p = _problem(SCENARIOS[2]["args"])
+    p = _problem(SCENARIOS[1]["args"])
     r = solve(p)
     assert all(r[k] for k, need in p.need.items() if need > 0)
     assert sum(s.need - s.got for s in shortages(p, r)) == 6

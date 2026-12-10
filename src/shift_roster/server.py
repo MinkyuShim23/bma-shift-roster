@@ -1,7 +1,12 @@
 """우리 가게 근무표 MCP Server (Streamable HTTP)."""
+import datetime
+import json
 import os
+import threading
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
+import anyio
 import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -82,8 +87,30 @@ class RuleArg(BaseModel):
     partners: StrList = Field(default_factory=list, description="needs_partner 에서 함께 있어야 할 직원 이름")
 
 
+CACHE_MAX = 256
+_cache: dict[str, str] = {}  # 오늘 날짜 + 인자 -> 보고서 글. 넣은 순서로 오래된 것을 뺀다
+_solve_lock = threading.Lock()  # 서버는 1 vCPU 다. 풀이는 한 번에 하나만 돈다
+
+
+def _roster_text_cached(args: dict) -> str:
+    """작업 스레드에서 부른다. 같은 날 같은 인자의 글은 기억해 두고 다시 풀지 않는다."""
+    today = datetime.datetime.now(ZoneInfo("Asia/Seoul")).date()
+    key = today.isoformat() + json.dumps(args, ensure_ascii=False, sort_keys=True)
+    if key in _cache:
+        return _cache[key]
+    with _solve_lock:
+        if key in _cache:
+            return _cache[key]
+        text = make_roster_text(args, today)
+        if ERROR_LINE not in text:
+            _cache[key] = text
+            while len(_cache) > CACHE_MAX:
+                del _cache[next(iter(_cache))]
+        return text
+
+
 @mcp.tool()
-def make_roster(
+async def make_roster(
     staff: StrList = Field(description="직원 이름 목록. 사용자가 쓴 글자 그대로. 없으면 빈 목록"),
     shifts: Annotated[list[ShiftArg], BeforeValidator(_as_list)] = Field(description="근무 시간대 목록. 없으면 빈 목록"),
     period_start: str | None = Field(default=None, description="기간 시작 날짜. YYYY-MM-DD 또는 MM-DD. 날짜가 아니면 비운다"),
@@ -100,7 +127,7 @@ def make_roster(
     아래 10개 종류에 뜻이 정확히 맞지 않는 조건은 rules 에 넣지 않고 other_requests 에 원문 그대로 넣는다.
 
     조건 종류 (kind: 쓰는 인자, 뜻):
-    - unavailable: who, weekdays 또는 dates, shift(선택). 그 요일·날짜(·근무)에 넣지 않는다. 휴무 신청도 이것이다.
+    - unavailable: who, weekdays 또는 dates, shift(선택). 그 요일·날짜(·근무)에 넣지 않는다. 휴무 신청도 이것이다. 기간 내내 어떤 근무를 못 하면 shift 만 넣고 weekdays 와 dates 는 비운다.
     - only_shift: who, shift(1개 이상). 그 근무에만 넣는다.
     - max_days_week: who 또는 전원, value. 한 주(월~일) 근무일 상한.
     - max_hours_week: who 또는 전원, value. 한 주 근무 시간 상한. 「미만」이면 strict 를 true 로 한다.
@@ -119,7 +146,7 @@ def make_roster(
         "rules": [r.model_dump() for r in rules],
         "other_requests": other_requests,
     }
-    return make_roster_text(args)
+    return await anyio.to_thread.run_sync(_roster_text_cached, args)
 
 
 @mcp.custom_route("/health", methods=["GET"])

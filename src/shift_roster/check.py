@@ -124,12 +124,13 @@ def _violations(problem: Problem, roster: Roster, rule: Rule, worked) -> list[tu
                     if n in m and not any(p in m for p in rule.partners):
                         add(d, n, f"{n} {_label(problem, d)} {s}")
     elif kind == "need":
+        # 더 구체적인 need 조건에 덮인 칸(필요 인원이 이 조건의 값과 다른 칸)은 세지 않는다
         for d in range(n_days):
             if not _matches(problem, rule, d):
                 continue
             for s in rule.shifts or shifts:
                 got, need = len(_members(roster, d, s)), problem.need[(d, s)]
-                if got != need:
+                if need == rule.value and got != need:
                     add(d, "", f"{_label(problem, d)} {s}: {got}명 (필요 {need}명)")
     elif kind == "fixed":
         for d in range(n_days):

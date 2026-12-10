@@ -35,6 +35,10 @@ FENCE = "`" * 3
 FULLWIDTH_DIGITS = "０１２３４５６７８９"
 SHIFT_DIGITS = "１２３４"
 OFF = "－"
+CUT = 30  # 4절을 줄일 때 글마다 남기는 글자 수
+MAX_DROPPED = 5  # 4절을 줄일 때 남기는 줄 수
+MAX_EMPTY = 10  # 빈 칸을 한 줄로 줄일 때 적는 칸 수
+LEVELS = 8  # 0: 줄이지 않음. 1-7: 줄이는 단계 (a)-(g)
 
 
 def _t(text: str) -> str:
@@ -55,10 +59,11 @@ def render_notice(notice: Notice) -> str:
 
 
 def _split_notice(problem: Problem) -> str:
+    how = ("기간을 둘로 나누어 두 번 요청해 주십시오." if len(problem.days) >= 8
+           else "직원 수나 근무 수를 줄여 다시 요청해 주십시오.")
     return "\n".join([
         TITLE_SPLIT, "",
-        f"결과가 길어 한 번에 보여 드릴 수 없습니다 ({len(problem.days)}일, 직원 {len(problem.staff)}명). "
-        "기간을 둘로 나누어 두 번 요청해 주십시오.",
+        f"결과가 길어 한 번에 보여 드릴 수 없습니다 ({len(problem.days)}일, 직원 {len(problem.staff)}명). {how}",
     ])
 
 
@@ -82,9 +87,10 @@ def _shift_header(s: Shift) -> str:
     name = _t(s.name)
     if s.start is None or s.end is None:
         return name
-    if s.start % 60 == 0 and s.end % 60 == 0:
-        return f"{name} {s.start // 60:02d}-{s.end // 60:02d}"
-    return f"{name} {s.start // 60:02d}:{s.start % 60:02d}-{s.end // 60:02d}:{s.end % 60:02d}"
+    end = s.end or 1440  # 끝 시각 00:00 은 24시로 쓴다
+    if s.start % 60 == 0 and end % 60 == 0:
+        return f"{name} {s.start // 60:02d}-{end // 60:02d}"
+    return f"{name} {s.start // 60:02d}:{s.start % 60:02d}-{end // 60:02d}:{end % 60:02d}"
 
 
 def _members(roster: Roster, d: int, shift: str) -> tuple[str, ...]:
@@ -181,11 +187,36 @@ def _rule_checks(checks: list[Check], compact: bool) -> list[str]:
     return lines
 
 
-def _shortage_lines(problem: Problem, shorts: list[Shortage]) -> list[str]:
+def _shortage_lines(problem: Problem, shorts: list[Shortage], reasons: bool) -> list[str]:
     lines = []
     for sh in shorts:
-        why = f" ({', '.join(_t(r) for r in sh.reasons)})" if sh.reasons else ""
+        why = f" ({', '.join(_t(r) for r in sh.reasons)})" if sh.reasons and reasons else ""
         lines.append(f"- {_day_label(problem, sh.day)} {_t(sh.shift)}: {sh.need}명 필요, {sh.got}명 배치{why}")
+    return lines
+
+
+def _shortage_line(problem: Problem, shorts: list[Shortage], person_rows: bool) -> list[str]:
+    """빈 칸 전체를 한 줄로. 사람 행 표에는 빈 칸이 보이지 않으므로 칸을 적는다."""
+    if not shorts:
+        return []
+    head = f"- 빈 칸 {sum(sh.need - sh.got for sh in shorts)}개"
+    if not person_rows:
+        return [f"{head}: 근무표에 「(n명 부족)」으로 표시"]
+    slots = [f"{problem.days[sh.day].date.month}/{problem.days[sh.day].date.day} {_t(sh.shift)} {sh.need - sh.got}"
+             for sh in shorts]
+    rest = f" 외 {len(slots) - MAX_EMPTY}개" if len(slots) > MAX_EMPTY else ""
+    return [f"{head}: {', '.join(slots[:MAX_EMPTY])}{rest}"]
+
+
+def _dropped_lines(problem: Problem, short: bool) -> list[str]:
+    if not problem.dropped:
+        return ["- 없음"]
+    if not short:
+        return [f"- 「{_t(d.text)}」: {_t(d.reason)}" for d in problem.dropped]
+    cut = lambda t: t if len(t) <= CUT else t[:CUT] + "…"
+    lines = [f"- 「{cut(_t(d.text))}」: {_t(d.reason)}" for d in problem.dropped[:MAX_DROPPED]]
+    if len(problem.dropped) > MAX_DROPPED:
+        lines.append(f"- 그 밖에 {len(problem.dropped) - MAX_DROPPED}개")
     return lines
 
 
@@ -199,17 +230,24 @@ def _summary(problem: Problem, roster: Roster, checks: list[Check]) -> str:
 
 
 def _build(problem: Problem, roster: Roster, checks: list[Check], shorts: list[Shortage], level: int) -> str:
-    roster_lines = _date_rows(problem, roster) if len(problem.days) <= 14 else _person_rows(problem, roster)
-    shortage = _shortage_lines(problem, shorts)
-    dropped = [f"- 「{_t(d.text)}」: {_t(d.reason)}" for d in problem.dropped] or ["- 없음"]
+    """level 0 은 줄이지 않은 글. 1부터 한 단계씩 더 줄인다:
+    5절 둘째 문장만, 3절 못 지킴만, 2절 근무 종류 열 삭제, 빈 칸 이유 삭제, 빈 칸 한 줄, 4절 자르기, 2절 생략."""
+    person_rows = len(problem.days) > 14
+    roster_lines = _person_rows(problem, roster) if person_rows else _date_rows(problem, roster)
+    if level >= 5:
+        shortage = _shortage_line(problem, shorts, person_rows)
+    else:
+        shortage = _shortage_lines(problem, shorts, reasons=level < 4)
+    totals = (["- 줄임 (근무표가 길어서 생략)"] if level >= 7
+              else _totals(problem, roster, by_shift=level < 3))
     parts = [
         [_title(problem)],
         [_summary(problem, roster, checks)],
         ["## 1. 근무표", *roster_lines],
-        ["## 2. 사람별 합계", *_totals(problem, roster, by_shift=level < 3)],
+        ["## 2. 사람별 합계", *totals],
         ["## 3. 조건 점검", *_rule_checks(checks, compact=level >= 2),
          *(["", "빈 칸과 이유:", *shortage] if shortage else [])],
-        ["## 4. 반영하지 못한 조건", *dropped],
+        ["## 4. 반영하지 못한 조건", *_dropped_lines(problem, short=level >= 6)],
         ["## 5. 기준", *(BASIS[1:] if level >= 1 else BASIS)],
     ]
     return "\n\n".join("\n".join(p) for p in parts)
@@ -221,7 +259,7 @@ def render(problem: Problem, roster: Roster, checks: list[Check], shorts: list[S
         lines = ["지켜야 하는 조건을 어기는 배치가 나와 근무표를 내지 않습니다.",
                  *(f"- {_t(c.text)}: {_t(c.where)}" for c in broken)]
         return render_notice(Notice("error", tuple(lines)))
-    for level in range(4):
+    for level in range(LEVELS):
         text = _clean(_build(problem, roster, checks, shorts, level))
         if len(text) <= MAX_REPORT:
             return text

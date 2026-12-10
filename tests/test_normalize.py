@@ -226,3 +226,91 @@ def test_relative_hint_only_for_period_phrases(text, hint):
 
 def test_apart_dropped_reason_unchanged_in_normalize():
     assert normalize(base(rules=[rule("apart", who=["지영"])]), T).dropped[0].reason == "두 사람의 이름이 필요합니다"
+
+# ---- 전체 검토 수정 ----
+
+def _need_case(rules, shifts=None):
+    return normalize(base(staff=["가", "나", "다", "라"], shifts=shifts or [shift("오픈", "07:00", "15:00", 1)],
+                          period_start="2026-12-21", period_end="2026-12-27", rules=rules), T)
+
+
+def test_need_specific_rule_wins_in_any_order():
+    rs = [rule("need", weekdays=["평일"], value=2), rule("need", dates=["2026-12-25"], value=0)]
+    for order in (rs, rs[::-1]):
+        p = _need_case(order)
+        assert [p.need[(d, "오픈")] for d in range(7)] == [2, 2, 2, 2, 0, 1, 1]
+
+
+def test_need_tiers_weekday_shift_then_date_then_date_shift():
+    two = [shift("오픈", "07:00", "15:00", 1), shift("마감", "15:00", "23:00", 1)]
+    rs = [rule("need", shift=["마감"], weekdays=["토"], value=2), rule("need", dates=["12-26"], value=3),
+          rule("need", shift=["마감"], dates=["12-26"], value=0), rule("need", weekdays=["토"], value=4)]
+    for order in (rs, rs[::-1]):
+        p = _need_case(order, two)
+        assert (p.need[(5, "오픈")], p.need[(5, "마감")]) == (3, 0)
+
+
+def test_need_with_weekday_and_date_counts_as_date_tier():
+    rs = [rule("need", weekdays=["평일"], value=2), rule("need", weekdays=["금"], dates=["12-26"], value=0)]
+    for order in (rs, rs[::-1]):
+        p = _need_case(order)
+        assert [p.need[(d, "오픈")] for d in range(7)] == [2, 2, 2, 2, 0, 0, 1]
+
+
+def test_need_conflict_in_same_tier_is_range_notice():
+    rs = [rule("need", weekdays=["평일"], value=2), rule("need", weekdays=["금"], value=3)]
+    for order in (rs, rs[::-1]):
+        n = _need_case(order)
+        assert n.kind == "range"
+        assert n.lines == ("필요 인원 조건이 서로 다릅니다: 「월·화·수·목·금: 2명」, 「금: 3명」",)
+    assert _need_case([rule("need", weekdays=["평일"], value=2), rule("need", weekdays=["금"], value=2)]).need[(4, "오픈")] == 2
+
+
+def test_rule_dates_outside_period_are_dropped():
+    p = normalize(base(period_start="2026-12-21", period_end="2026-12-27", rules=[
+        rule("unavailable", who=["민수"], dates=["2025-12-25"]),
+        rule("fixed", who=["지영"], shift=["오픈"], dates=["12-30"]),
+        rule("unavailable", who=["서준"], dates=["12-24", "2027-01-05"]),
+        rule("unavailable", who=["지영"], weekdays=["화"], dates=["12-31"])]), T)
+    assert [r.text for r in p.rules] == ["서준: 12/24 근무 불가", "지영: 화 근무 불가"]
+    assert [r.dates for r in p.rules] == [(date(2026, 12, 24),), ()]
+    assert [(d.text, d.reason) for d in p.dropped] == [
+        ("민수: 2025-12-25 근무 불가", "기간 밖의 날짜입니다"),
+        ("서준: 2027-01-05 근무 불가", "기간 밖의 날짜입니다"),
+        ("지영: 12/30 오픈 고정", "기간 밖의 날짜입니다"),
+        ("지영: 12/31 근무 불가", "기간 밖의 날짜입니다"),
+    ]
+
+
+def test_rule_date_without_year_uses_year_inside_period():
+    p = normalize(base(period_start="2026-12-28", period_end="2027-01-03", rules=[
+        rule("unavailable", who=["민수"], dates=["01-01"]),
+        rule("unavailable", who=["지영"], dates=["02-30"])]), T)
+    assert p.rules[0].dates == (date(2027, 1, 1),)
+    assert [(d.text, d.reason) for d in p.dropped] == [("근무 불가: 지영", "날짜를 읽지 못했습니다")]
+
+
+def test_no_sequence_ignores_who():
+    p = normalize(base(rules=[rule("no_sequence", who=["민수"], shift=["마감", "오픈"]),
+                              rule("no_sequence", who=["철수"], shift=["마감", "오픈"]),
+                              rule("no_sequence", shift=["마감", "오픈"])]), T)
+    assert [(r.who, r.text) for r in p.rules] == [((), "마감 다음 날 오픈 없음")] and p.dropped == ()
+
+
+@pytest.mark.parametrize("word", ["모두", "전체", "다들", "전 직원"])
+def test_everyone_words(word):
+    p = normalize(base(rules=[rule("max_days_week", who=[word], value=5)]), T)
+    assert p.rules[0].who == ("민수", "서준", "지영") and p.rules[0].text == "모두: 한 주(월-일) 5일까지"
+
+
+@pytest.mark.parametrize("text", ["다음주", "이번주 근무표", "다음달", "이번달", "다다음주"])
+def test_relative_period_without_space(text):
+    p = normalize(base(other_requests=[text]), T)
+    assert p.dropped[0].reason == "기간을 날짜로 적어 주십시오 (예: 2026-12-14부터 2026-12-20까지)"
+
+
+def test_needs_partner_drops_self():
+    p = normalize(base(rules=[rule("needs_partner", who=["서준"], partners=["서준", "민수"]),
+                              rule("needs_partner", who=["지영"], partners=["지영이"])]), T)
+    assert [r.partners for r in p.rules] == [("민수",)]
+    assert [(d.text, d.reason) for d in p.dropped] == [("함께 근무: 지영", "함께할 사람을 적어 주십시오")]

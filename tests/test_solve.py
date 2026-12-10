@@ -282,3 +282,19 @@ def test_every_slot_gets_someone_when_short():
     r = solve(p)
     assert all(r[k] for k, need in p.need.items() if need > 0)
     assert sum(s.need - s.got for s in shortages(p, r)) == 6
+
+def test_minute_level_shift_lengths_run_in_time():
+    staff = ["김하나", "이두리", "박세나", "최네모", "정다온", "강여름", "조일곱", "윤여덟"]
+    p = _problem({
+        "staff": staff,
+        "shifts": [{"name": "데이", "start": "07:00", "end": "15:10", "need": 2},
+                   {"name": "이브닝", "start": "15:00", "end": "23:07", "need": 2},
+                   {"name": "나이트", "start": "23:00", "end": "07:13", "need": 1}],
+        "period_start": "2027-01-01", "period_end": "2027-01-31",
+        "rules": [_rule("max_consecutive", value=5)],
+        "other_requests": [],
+    })
+    t = time.perf_counter()
+    r = solve(p)
+    assert time.perf_counter() - t < 10
+    assert hard_violations(p, r) == []

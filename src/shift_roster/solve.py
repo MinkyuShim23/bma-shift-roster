@@ -17,6 +17,7 @@ STAGE3_TIME = 0.5  # max_deterministic_time
 EMPTY_WEIGHT = 1_000_000  # 1단계: 모자란 인원 1명이 가장 무겁다
 UNMET_WEIGHT = 1_000  # 다음은 못 지킨 fixed 1개, 그다음은 아무도 없는 칸 1개
 TIE_MOD = 997  # 3단계 동률 가중치는 1..997
+MIN_GCD = 10  # 근무 길이의 최대공약수(분)가 이보다 작으면 고른 배분의 단위를 30분으로 반올림한다
 
 
 @dataclass
@@ -159,7 +160,10 @@ def _fairness(problem: Problem, built: Built) -> tuple[cp_model.LinearExprT, int
     shifts = [s.name for s in problem.shifts]
     if problem.use_hours:
         g = math.gcd(*(s.minutes for s in problem.shifts))
-        unit = {s.name: s.minutes // g for s in problem.shifts}
+        if g < MIN_GCD:  # 분 단위 길이는 계수가 커져 풀이가 느려진다. 시간 상한 제약은 분 그대로 둔다
+            unit = {s.name: max(1, (s.minutes + 15) // 30) for s in problem.shifts}
+        else:
+            unit = {s.name: s.minutes // g for s in problem.shifts}
     else:
         unit = dict.fromkeys(shifts, 1)
     weekend = [d for d in days if problem.days[d].weekday >= 5]

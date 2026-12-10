@@ -185,21 +185,99 @@ def _long_case(n_dropped=0):
     return p, roster
 
 
+LONG = "주말에는 가능하면 오후 근무를 덜 넣고 평일 오전 위주로 넣어 주세요"
+
+
+def _shrink_case():
+    p = prob([rule("need", shift=["마감"], weekdays=["화", "수"], value=2),
+              rule("unavailable", who=["지영"], weekdays=["수"], shift=["마감"])],
+             start="2026-12-15", end="2026-12-16", other=[f"{i}번 {LONG}" for i in range(6)])
+    r = {(0, "오픈"): ("서준",), (0, "마감"): ("지영",), (1, "오픈"): ("민수",), (1, "마감"): ("서준",)}
+    return p, r
+
+
 def test_shrinks_in_order(monkeypatch):
-    p = prob(P_SHORT_RULES)
+    p, r = _shrink_case()
     monkeypatch.setattr(report, "MAX_REPORT", 10_000)
-    base = full(p, R_SHORT)
-    monkeypatch.setattr(report, "MAX_REPORT", len(base) - 1)
-    s1 = full(p, R_SHORT)
+    out = full(p, r)
+    assert "고르게 나눴습니다" in out
+
+    def step(text):
+        monkeypatch.setattr(report, "MAX_REPORT", len(text) - 1)
+        return full(p, r)
+
+    s1 = step(out)
     assert "고르게 나눴습니다" not in s1 and "근로시간과 수당" in s1 and "| 지킴 |" in s1
-    monkeypatch.setattr(report, "MAX_REPORT", len(s1) - 1)
-    s2 = full(p, R_SHORT)
+    s2 = step(s1)
     assert "- 지킨 조건 1개" in s2 and "| 지킴 |" not in s2 and "| 주말 | 오픈 | 마감 |" in s2
-    monkeypatch.setattr(report, "MAX_REPORT", len(s2) - 1)
-    s3 = full(p, R_SHORT)
+    s3 = step(s2)
     assert "| 이름 | 근무일 | 시간 | 주말 |\n" in s3 and "| 주말 | 오픈 |" not in s3
-    monkeypatch.setattr(report, "MAX_REPORT", len(s3) - 1)
-    assert full(p, R_SHORT).startswith("# 근무표를 나눠서 만들어야 합니다")
+    assert "1명 배치 (민수: 같은 날 다른 근무" in s3
+    s4 = step(s3)
+    assert "빈 칸과 이유:\n- 12/15(화) 마감: 2명 필요, 1명 배치\n- 12/16(수) 마감: 2명 필요, 1명 배치\n" in s4
+    s5 = step(s4)
+    assert "빈 칸과 이유:\n- 빈 칸 2개: 근무표에 「(n명 부족)」으로 표시\n" in s5 and "2명 필요" not in s5
+    assert f"- 「0번 {LONG}」: 이 도구가 다루지 않는 조건입니다" in s5
+    s6 = step(s5)
+    assert f"- 「0번 {LONG[:27]}…」: 이 도구가 다루지 않는 조건입니다" in s6
+    assert "- 「4번 " in s6 and "- 「5번 " not in s6 and s6.endswith("- 그 밖에 1개\n\n## 5. 기준\n" + report.BASIS[1])
+    assert "## 2. 사람별 합계\n| 이름 |" in s6
+    s7 = step(s6)
+    assert "## 2. 사람별 합계\n- 줄임 (근무표가 길어서 생략)\n\n## 3." in s7 and "| 이름 |" not in s7
+    s8 = step(s7)
+    assert s8 == ("# 근무표를 나눠서 만들어야 합니다\n\n결과가 길어 한 번에 보여 드릴 수 없습니다 (2일, 직원 3명). "
+                  "직원 수나 근무 수를 줄여 다시 요청해 주십시오.")
+
+
+def test_person_rows_list_empty_slots_in_one_line():
+    p = _p15()
+    shorts = shortages(p, {})
+    out = report._build(p, {}, check(p, {}), shorts, 5)
+    head = ", ".join(f"12/{d} {n} 1" for d in range(1, 6) for n in ("오픈", "마감"))
+    assert f"빈 칸과 이유:\n- 빈 칸 30개: {head} 외 20개\n" in out
+
+
+def test_short_week_overload_still_gives_roster():
+    from shift_roster.core import make_roster_text
+    out = make_roster_text({
+        "staff": ["민수", "지영", "서준", "하은", "도윤"],
+        "shifts": [{"name": "오픈", "start": "07:00", "end": "15:00", "need": 2},
+                   {"name": "마감", "start": "15:00", "end": "23:00", "need": 2}],
+        "period_start": "2026-12-14", "period_end": "2026-12-20",
+        "rules": [rule("max_days_week", who=["전원"], value=3), rule("unavailable", who=["민수"], weekdays=["화", "목"])],
+    }, TODAY)
+    assert out.startswith("# 근무표: 2026-12-14(월)부터") and len(out) <= MAX_REPORT, out
+
+
+def test_many_other_requests_still_give_roster():
+    p = prob([], other=[f"직원 {i}번은 가능하면 주말에 덜 넣고 평일 오전 위주로 넣되 한 달에 두 번은 금요일 저녁도 가능하게 해 주세요"
+                        for i in range(25)], start="2026-12-14", end="2026-12-20")
+    out = full(p, {})
+    assert out.startswith("# 근무표: 2026-12-14(월)부터") and "- 그 밖에 20개" in out
+
+
+TWELVE = ("김하나", "이두리", "박세나", "최네모", "정다온", "강여름", "조일곱", "윤여덟", "한아홉", "서열", "문열하나", "오열둘")
+
+
+def test_twelve_staff_two_weeks_four_shifts_fits():
+    shifts = [{"name": n, "start": a, "end": b, "need": 3}
+              for n, a, b in [("오전", "06:00", "12:00"), ("오후", "12:00", "18:00"),
+                              ("저녁", "18:00", "24:00"), ("심야", "00:00", "06:00")]]
+    p = prob([rule("max_days_week", who=["전원"], value=7)], staff=TWELVE, shifts=shifts,
+             start="2026-12-14", end="2026-12-27")
+    roster = {(d, s.name): tuple(TWELVE[(d * 3 + k * 3 + j) % 12] for j in range(3))
+              for d in range(14) for k, s in enumerate(p.shifts)}
+    out = full(p, roster)
+    assert out.startswith("# 근무표: 2026-12-14(월)부터") and len(out) <= MAX_REPORT
+    assert "| 날짜 | 오전 06-12 | 오후 12-18 | 저녁 18-24 | 심야 00-06 |" in out
+
+
+def test_shift_ending_at_midnight_header():
+    shifts = [{"name": "오픈", "start": "07:00", "end": "15:00", "need": 1},
+              {"name": "마감", "start": "15:00", "end": "24:00", "need": 1},
+              {"name": "야간", "start": "23:30", "end": "00:00", "need": 1}]
+    out = full(prob([], shifts=shifts), {})
+    assert "| 날짜 | 오픈 07-15 | 마감 15-24 | 야간 23:30-24:00 |" in out
 
 
 def test_large_case_shrinks_to_fit():
@@ -210,11 +288,12 @@ def test_large_case_shrinks_to_fit():
     assert "- 지킨 조건 20개" in out
 
 
-def test_too_long_case_gets_split_notice():
+def test_too_long_case_gets_split_notice(monkeypatch):
+    monkeypatch.setattr(report, "MAX_REPORT", 300)
     p, r = _long_case(n_dropped=40)
     out = full(p, r)
-    assert out.startswith("# 근무표를 나눠서 만들어야 합니다")
-    assert "31일" in out and "12명" in out and len(out) <= MAX_REPORT
+    assert out == ("# 근무표를 나눠서 만들어야 합니다\n\n결과가 길어 한 번에 보여 드릴 수 없습니다 (31일, 직원 12명). "
+                   "기간을 둘로 나누어 두 번 요청해 주십시오.")
 
 
 def test_hard_violation_returns_error_notice():

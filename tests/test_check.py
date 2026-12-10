@@ -225,3 +225,23 @@ def test_shortage_reason_prefers_unavailable_over_cap():
     r = {(d, "점심"): ("정우",) for d in (0, 1, 3, 4, 5)}
     s = [x for x in shortages(p, r) if (x.day, x.shift) == (2, "저녁")][0]
     assert "정우: 수 근무 불가" in s.reasons
+
+def test_need_rule_ignores_cells_taken_by_more_specific_rule():
+    p = prob([rule("need", weekdays=["평일"], value=2), rule("need", dates=["2026-12-25"], value=3)],
+             staff=("가", "나", "다", "라"), shifts=SHIFTS[:1], start="2026-12-21", end="2026-12-27")
+    roster = {(d, "오전"): ("가", "나") for d in range(5)}
+    roster.update({(5, "오전"): ("다",), (6, "오전"): ("라",)})
+    cs = check(p, roster)
+    weekday, day = one(cs, "월·화·수·목·금: 2명"), one(cs, "12/25: 3명")
+    assert weekday.ok and weekday.where == ""
+    assert not day.ok and day.where == "12/25 오전: 2명 (필요 3명)"
+    roster[(3, "오전")] = ("가",)
+    weekday = one(check(p, roster), "월·화·수·목·금: 2명")
+    assert not weekday.ok and weekday.where == "12/24 오전: 1명 (필요 2명)"
+
+
+def test_need_rule_fully_covered_by_other_rule_is_kept():
+    p = prob([rule("need", weekdays=["금"], value=2), rule("need", dates=["2026-12-25"], value=0)],
+             staff=("가", "나", "다"), shifts=SHIFTS[:1], start="2026-12-21", end="2026-12-27")
+    c = one(check(p, {(4, "오전"): ("가",)}), "금: 2명")
+    assert c.ok and c.where == ""

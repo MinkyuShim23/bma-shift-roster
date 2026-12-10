@@ -1,16 +1,34 @@
 """우리 가게 근무표 MCP Server (Streamable HTTP)."""
 import os
+from typing import Annotated, Any
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field
+from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import BaseModel, BeforeValidator, Field, WithJsonSchema
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from shift_roster.core import make_roster_text
+from shift_roster.core import ERROR_LINE, make_roster_text
+from shift_roster.model import Notice
+from shift_roster.report import render_notice
 
-mcp = FastMCP(
+
+class RosterMCP(FastMCP):
+    """인자 검증이 실패해도 영어 오류 대신 한국어 오류 안내문을 돌려준다."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError:
+            tool = self._tool_manager.get_tool(name)
+            if tool is None:
+                raise
+            return tool.fn_metadata.convert_result(render_notice(Notice("error", (ERROR_LINE,))))
+
+
+mcp = RosterMCP(
     "shift-roster",
     instructions="직원, 근무 시간대, 기간, 조건으로 근무표와 조건 점검표를 만든다. 결과는 완성된 한국어 Markdown 글이다.",
     host="0.0.0.0",
@@ -20,32 +38,45 @@ mcp = FastMCP(
 )
 
 
+def _as_list(v):
+    """목록 자리의 None 은 빈 목록, 문자열 하나는 그 문자열 1개의 목록."""
+    if v is None:
+        return []
+    return [v] if isinstance(v, str) else v
+
+
+StrList = Annotated[list[str], BeforeValidator(_as_list)]
+# 숫자가 아닌 값도 그대로 넘겨 정리 단계가 「반영하지 못한 조건」으로 적는다. 스키마는 숫자로 둔다
+Number = Annotated[Any, WithJsonSchema({"anyOf": [{"type": "number"}, {"type": "null"}]})]
+
+
 class ShiftArg(BaseModel):
     name: str = Field(description="근무 이름. 사용자가 쓴 글자 그대로. 예: 오픈, 마감, 나이트")
     start: str | None = Field(default=None, description="시작 시각 HH:MM. 예: 07:00. 사용자가 적지 않았으면 비운다")
     end: str | None = Field(default=None, description="끝 시각 HH:MM. 예: 15:00. 사용자가 적지 않았으면 비운다")
-    need: int = Field(description="한 칸에 필요한 인원. 예: 2")
+    need: int = Field(default=1, description="한 칸에 필요한 인원. 예: 2. 사용자가 인원을 적지 않았으면 1")
 
 
 class RuleArg(BaseModel):
     kind: str = Field(description="조건 종류. 도구 설명의 10개 가운데 하나")
-    who: list[str] = Field(default_factory=list, description="대상 직원 이름. 모두에게 적용하면 [\"전원\"]")
-    shift: list[str] = Field(default_factory=list, description="근무 이름 목록. no_sequence 는 [앞 근무, 뒤 근무]")
-    weekdays: list[str] = Field(default_factory=list, description="요일 목록. 월 화 수 목 금 토 일 중에서")
-    dates: list[str] = Field(default_factory=list, description="날짜 목록. YYYY-MM-DD 또는 MM-DD")
-    value: float | None = Field(default=None, description="숫자 값. 일수, 시간, 인원 등")
+    who: StrList = Field(default_factory=list, description="대상 직원 이름. 모두에게 적용하면 [\"전원\"]")
+    shift: StrList = Field(default_factory=list, description="근무 이름 목록. no_sequence 는 [앞 근무, 뒤 근무]")
+    weekdays: StrList = Field(default_factory=list, description="요일 목록. 월 화 수 목 금 토 일 중에서")
+    dates: StrList = Field(default_factory=list, description="날짜 목록. YYYY-MM-DD 또는 MM-DD")
+    value: Number = Field(default=None, description="숫자 값. 일수, 시간, 인원 등")
     strict: bool = Field(default=False, description="max_hours_week 에서 「미만」이면 true. 「이하」이면 false")
-    partners: list[str] = Field(default_factory=list, description="needs_partner 에서 함께 있어야 할 직원 이름")
+    partners: StrList = Field(default_factory=list, description="needs_partner 에서 함께 있어야 할 직원 이름")
 
 
 @mcp.tool()
 def make_roster(
-    staff: list[str] = Field(description="직원 이름 목록. 사용자가 쓴 글자 그대로. 없으면 빈 목록"),
-    shifts: list[ShiftArg] = Field(description="근무 시간대 목록. 없으면 빈 목록"),
+    staff: StrList = Field(description="직원 이름 목록. 사용자가 쓴 글자 그대로. 없으면 빈 목록"),
+    shifts: Annotated[list[ShiftArg], BeforeValidator(_as_list)] = Field(description="근무 시간대 목록. 없으면 빈 목록"),
     period_start: str | None = Field(default=None, description="기간 시작 날짜. YYYY-MM-DD 또는 MM-DD. 날짜가 아니면 비운다"),
     period_end: str | None = Field(default=None, description="기간 끝 날짜. YYYY-MM-DD 또는 MM-DD. 날짜가 아니면 비운다"),
-    rules: list[RuleArg] = Field(default_factory=list, description="조건 목록. 아래 10개 종류만"),
-    other_requests: list[str] = Field(default_factory=list, description="10개 종류에 맞지 않는 조건의 원문. 글자 그대로"),
+    rules: Annotated[list[RuleArg], BeforeValidator(_as_list)] = Field(
+        default_factory=list, description="조건 목록. 아래 10개 종류만"),
+    other_requests: StrList = Field(default_factory=list, description="10개 종류에 맞지 않는 조건의 원문. 글자 그대로"),
 ) -> str:
     """직원, 근무 시간대, 조건으로 근무표와 조건 점검표를 만든다.
 
@@ -60,7 +91,7 @@ def make_roster(
     - max_days_week: who 또는 전원, value. 한 주(월~일) 근무일 상한.
     - max_hours_week: who 또는 전원, value. 한 주 근무 시간 상한. 「미만」이면 strict 를 true 로 한다.
     - max_consecutive: value, shift(선택), who(선택). 연속 근무일 상한. shift 가 있으면 그 근무의 연속 상한.
-    - no_sequence: shift 2개 [앞, 뒤]. 앞 근무를 한 다음 날에 뒤 근무를 넣지 않는다.
+    - no_sequence: shift 2개 [앞, 뒤]. 앞 근무를 한 다음 날에 뒤 근무를 넣지 않는다. who 는 쓰지 않는다. 모든 직원에게 적용한다.
     - apart: who 2명. 두 사람을 같은 날 같은 근무에 넣지 않는다.
     - needs_partner: who, partners(1명 이상). who 가 들어간 근무에는 partners 중 1명 이상이 함께 있다.
     - need: value, shift(선택), weekdays 또는 dates. 그 요일·날짜의 필요 인원을 바꾼다. 0 이면 그 근무는 없다.

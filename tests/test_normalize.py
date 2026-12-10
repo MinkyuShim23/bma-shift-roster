@@ -258,11 +258,11 @@ def test_need_with_weekday_and_date_counts_as_date_tier():
 
 
 def test_need_conflict_in_same_tier_is_range_notice():
-    rs = [rule("need", weekdays=["평일"], value=2), rule("need", weekdays=["금"], value=3)]
+    rs = [rule("need", weekdays=["토"], value=2), rule("need", weekdays=["토"], value=3)]
     for order in (rs, rs[::-1]):
         n = _need_case(order)
         assert n.kind == "range"
-        assert n.lines == ("필요 인원 조건이 서로 다릅니다: 「월·화·수·목·금: 2명」, 「금: 3명」",)
+        assert n.lines == ("필요 인원 조건이 서로 다릅니다: 「토: 2명」, 「토: 3명」",)
     assert _need_case([rule("need", weekdays=["평일"], value=2), rule("need", weekdays=["금"], value=2)]).need[(4, "오픈")] == 2
 
 
@@ -329,3 +329,110 @@ def test_outside_dates_are_sorted_in_dropped_text():
                            rules=[rule("unavailable", who=["민수"], dates=dates)]), T)
         texts.add(p.dropped[0].text)
     assert texts == {"민수: 12/30·2027-01-05 근무 불가"}
+
+
+# ---- 릴리즈 1.0.3: 모델의 인자 모양 차이 흡수 ----
+
+THREE = [shift("오픈", "07:00", "12:00", 1), shift("미들", "12:00", "17:00", 1), shift("마감", "17:00", "23:00", 1)]
+RELATIVE_HINT = "기간을 날짜로 적어 주십시오 (예: 2026-12-14부터 2026-12-20까지)"
+
+
+@pytest.mark.parametrize("kind,kw,text", [
+    ("fixed", dict(shift=["오픈"], weekdays=["토"]), "민수·지영: 토 오픈 고정"),
+    ("unavailable", dict(weekdays=["화"]), "민수·지영: 화 근무 불가"),
+    ("only_shift", dict(shift=["오픈"]), "민수·지영: 오픈만 근무"),
+    ("max_hours_week", dict(value=15, strict=True), "민수·지영: 한 주(월-일) 15시간 미만"),
+])
+def test_same_rule_for_two_people_is_one_rule(kind, kw, text):
+    two = [rule(kind, who=["지영"], **kw), rule(kind, who=["민수"], **kw)]
+    one = [rule(kind, who=["민수", "지영"], **kw)]
+    (r,) = normalize(base(rules=two), T).rules
+    assert (r,) == normalize(base(rules=one), T).rules and r.text == text
+
+
+def test_same_rule_for_everyone_one_by_one_is_one_rule():
+    for kind, kw, text in [("max_days_week", dict(value=5), "모두: 한 주(월-일) 5일까지"),
+                           ("max_consecutive", dict(value=5), "연속 근무 5일까지")]:
+        rs = [rule(kind, who=[n], **kw) for n in ("민수", "지영", "서준")]
+        (r,) = normalize(base(rules=rs), T).rules
+        assert (r,) == normalize(base(rules=[rule(kind, who=["전원"], **kw)]), T).rules and r.text == text
+
+
+def test_rules_with_other_values_or_partner_kinds_are_not_merged():
+    p = normalize(base(rules=[rule("max_days_week", who=["민수"], value=5), rule("max_days_week", who=["지영"], value=4),
+                              rule("needs_partner", who=["민수"], partners=["서준"]),
+                              rule("needs_partner", who=["지영"], partners=["서준"])]), T)
+    assert sorted(r.text for r in p.rules) == ["민수: 서준 중 1명과 함께", "민수: 한 주(월-일) 5일까지",
+                                              "지영: 서준 중 1명과 함께", "지영: 한 주(월-일) 4일까지"]
+
+
+def test_need_narrower_rule_wins_in_same_tier():
+    from shift_roster.check import check
+
+    rs = [rule("need", weekdays=["토", "일"], value=2), rule("need", weekdays=["토"], value=3)]
+    for order in (rs, rs[::-1]):
+        p = _need_case(order)
+        assert [p.need[(d, "오픈")] for d in range(7)] == [1, 1, 1, 1, 1, 3, 2]
+        roster = {k: tuple(p.staff[:n]) for k, n in p.need.items()}
+        assert {c.text: c.ok for c in check(p, roster) if c.text in ("토·일: 2명", "토: 3명")} == {"토·일: 2명": True, "토: 3명": True}
+
+
+def test_need_naming_every_shift_means_no_shift():
+    a = normalize(base(rules=[rule("need", shift=["오픈", "마감"], weekdays=["토", "일"], value=2)]), T)
+    b = normalize(base(rules=[rule("need", weekdays=["토", "일"], value=2)]), T)
+    assert a.rules == b.rules and a.rules[0].text == "토·일: 2명" and a.rules[0].shifts == ()
+    one = normalize(base(shifts=[shift("데스크", "09:00", "18:00", 1)],
+                         rules=[rule("need", shift=["데스크"], weekdays=["일"], value=0)]), T)
+    assert one.rules[0].text == "일: 0명" and one.need[(6, "데스크")] == 0
+
+
+def test_need_naming_every_shift_is_the_no_shift_tier():
+    rs = [rule("need", shift=["오픈", "마감"], weekdays=["토"], value=2), rule("need", shift=["오픈"], weekdays=["토"], value=3)]
+    for order in (rs, rs[::-1]):
+        p = _need_case(order, [shift("오픈", "07:00", "15:00", 1), shift("마감", "15:00", "23:00", 1)])
+        assert (p.need[(5, "오픈")], p.need[(5, "마감")]) == (3, 2)
+
+
+def test_whole_period_shift_ban_has_one_form():
+    forms = [dict(shift=["오픈"]), dict(shift=["오픈"], weekdays=["월", "화", "수", "목", "금", "토", "일"]),
+             dict(shift=["오픈"], dates=[f"2026-12-{d}" for d in range(14, 21)])]
+    results = [normalize(base(rules=[rule("unavailable", who=["민수"], **f)]), T).rules for f in forms]
+    assert results[0] == results[1] == results[2]
+    (r,) = results[0]
+    assert (r.weekdays, r.dates, r.shifts, r.text) == ((0, 1, 2, 3, 4, 5, 6), (), ("오픈",), "민수: 오픈 근무 불가")
+
+
+def test_whole_period_ban_of_two_shifts_and_without_period():
+    (r,) = normalize(base(shifts=THREE, rules=[rule("unavailable", who=["민수"], shift=["오픈", "마감"])]), T).rules
+    assert r.text == "민수: 마감·오픈 근무 불가"
+    p = normalize(base(period_start=None, period_end=None, rules=[rule("unavailable", who=["민수"], shift=["오픈"])]), T)
+    assert [(r.weekdays, r.text) for r in p.rules] == [((0, 1, 2, 3, 4, 5, 6), "민수: 오픈 근무 불가")]
+
+
+def test_whole_period_ban_without_shift_keeps_old_behavior():
+    p = normalize(base(rules=[rule("unavailable", who=["민수"])]), T)
+    assert p.rules == () and p.dropped[0].reason == "요일이나 날짜가 필요합니다"
+    (r,) = normalize(base(rules=[rule("unavailable", who=["민수"], weekdays=["월", "화", "수", "목", "금", "토", "일"])]), T).rules
+    assert r.text == "민수: 월·화·수·목·금·토·일 근무 불가"
+    (r,) = normalize(base(rules=[rule("unavailable", who=["민수"], shift=["오픈"], dates=["2026-12-14", "2026-12-15"])]), T).rules
+    assert r.text == "민수: 12/14·12/15 오픈 근무 불가"
+
+
+@pytest.mark.parametrize("text", ["12월 셋째 주", "1월 첫째 주", "12월 마지막 주", "12월 다섯째 주 근무표", "담주", "한 주 기준",
+                                  "일주일", "일주일 기준", "1주일", "날짜는 정해지지 않았고 월요일부터 일요일까지 한 주 기준",
+                                  "날짜는 아직 미정이에요", "날짜 없이 한 주 단위로 짜 주세요"])
+def test_more_relative_periods_get_a_hint(text):
+    p = normalize(base(period_start=None, period_end=None, other_requests=[text]), T)
+    assert p.dropped[0].reason == RELATIVE_HINT
+
+
+def test_long_rule_sentence_with_relative_word_is_not_a_period():
+    p = normalize(base(other_requests=["다음 주에 민수는 쉬어요"]), T)
+    assert p.dropped[0].reason == "이 도구가 다루지 않는 조건입니다"
+
+
+@pytest.mark.parametrize("name,person", [("민수 씨", "민수"), ("김민지 간호사", "김민지"), ("은솔 선생님", "은솔")])
+def test_spaced_honorific_is_removed(name, person):
+    p = normalize(base(staff=[person, "지영", "서준"], rules=[rule("unavailable", who=[name], weekdays=["화"])]), T)
+    assert [r.who for r in p.rules] == [(person,)] and p.dropped == ()
+

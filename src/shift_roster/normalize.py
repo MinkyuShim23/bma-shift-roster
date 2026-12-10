@@ -22,9 +22,13 @@ KIND_NAMES = {
     "no_sequence": "이어서 넣지 않는 근무", "apart": "같은 근무에 넣지 않음", "needs_partner": "함께 근무",
     "need": "필요 인원", "fixed": "고정 배치",
 }
-RELATIVE = re.compile(r"(?:다다음 ?주|다음 ?주|이번 ?주|다음 ?달|이번 ?달|내일|모레|오늘)(?:\s*(?:근무표|동안|부터|까지))*")
+RELATIVE = re.compile(
+    r"(?:\d{1,2}월 ?(?:첫째|둘째|셋째|넷째|다섯째|마지막) ?주|다다음 ?주|다음 ?주|담주|이번 ?주|다음 ?달|이번 ?달"
+    r"|한 ?주 ?기준|일주일(?: ?기준)?|1주일|내일|모레|오늘)(?:\s*(?:근무표|동안|부터|까지))*")
 EVERYONE = ("전원", "모두", "전체", "다들", "전 직원")
 DATE_KINDS = ("unavailable", "need", "fixed")  # 요일·날짜를 쓰는 조건
+MERGE_KINDS = ("unavailable", "only_shift", "max_days_week", "max_hours_week", "max_consecutive", "fixed")
+EVERY_DAY = tuple(range(7))
 REASON_UNKNOWN_KIND = "이 도구가 다루지 않는 조건입니다"
 REASON_UNSATISFIABLE = "지킬 수 없는 조건입니다"
 REASON_NO_PERIOD = "기간을 날짜로 적어야 반영할 수 있습니다"
@@ -158,7 +162,7 @@ def resolve_name(name: str, staff: list[str]) -> str | None | bool:
     """직원 이름. 없으면 None, 2명 이상이면 False."""
     if name in staff:
         return name
-    found = {name[: -len(h)] for h in HONORIFICS if name.endswith(h) and len(name) > len(h)} & set(staff)
+    found = {name[: -len(h)].rstrip() for h in HONORIFICS if name.endswith(h) and len(name) > len(h)} & set(staff)
     if len(found) == 1:
         return next(iter(found))
     return False if len(found) > 1 else None
@@ -168,6 +172,8 @@ def resolve_name(name: str, staff: list[str]) -> str | None | bool:
 
 def _is_relative_period(text: str) -> bool:
     t = text.rstrip(".!?。 ")
+    if "날짜" in t and any(w in t for w in ("정해지지 않", "미정", "없")):
+        return True
     return len(t) <= 15 and RELATIVE.fullmatch(t) is not None
 
 
@@ -175,11 +181,20 @@ def _days_label(weekdays, dates, outside=()) -> str:
     return "·".join([WEEKDAYS[w] for w in weekdays] + [f"{d.month}/{d.day}" for d in dates] + list(outside))
 
 
+def _pre(kind, who, staff) -> str:
+    """문장 앞말. 전원이면 「모두: 」 (max_consecutive 는 앞말 없음)."""
+    if who and set(who) == set(staff) and kind != "apart":
+        return "" if kind == "max_consecutive" else "모두: "
+    return f"{'·'.join(who)}: "
+
+
 def _rule_text(kind, who, shifts, value, strict, partners, pre, days_label) -> str:
     sh = "·".join(shifts)
     w = "·".join(who)
     if kind == "unavailable":
-        return f"{pre}{days_label}{' ' + sh if sh else ''} 근무 불가"
+        if sh and days_label == _days_label(EVERY_DAY, ()):  # 기간 내내 그 근무 불가: 요일을 쓰지 않는다
+            days_label = ""
+        return f"{pre}{' '.join(x for x in (days_label, sh) if x)} 근무 불가"
     if kind == "only_shift":
         return f"{pre}{sh}만 근무"
     if kind == "max_days_week":
@@ -236,7 +251,6 @@ def build_rule(raw, staff, shift_names, period, use_hours) -> list[Rule | Droppe
             return fail("함께할 사람을 적어 주십시오")
     if kind == "needs_partner" and who and set(who) <= set(partners):  # 모두가 스스로 지키는 빈 조건
         return fail("함께할 사람을 적어 주십시오")
-    everyone = bool(who) and set(who) == set(staff) and kind != "apart"
     if kind == "apart":
         if len(who) != 2:
             return fail("두 사람의 이름이 필요합니다")
@@ -250,6 +264,8 @@ def build_rule(raw, staff, shift_names, period, use_hours) -> list[Rule | Droppe
     if kind == "no_sequence":
         if len(shifts) != 2:
             return fail("근무 이름 2개가 필요합니다")
+    elif kind == "need" and set(shifts) == shift_names:  # 모든 근무를 적은 need 는 근무 지정이 없는 것이다
+        shifts = []
     else:
         shifts = sorted(set(shifts))
     if kind in ("only_shift", "fixed") and not shifts:
@@ -270,6 +286,10 @@ def build_rule(raw, staff, shift_names, period, use_hours) -> list[Rule | Droppe
         (outside if isinstance(dd, str) else dates).append(dd)
     dates = tuple(sorted(set(dates)))
     outside = sorted(set(outside), key=lambda t: [int(x) for x in re.findall(r"\d+", t)])
+    if kind == "unavailable" and shifts and not outside and (
+            (not weekdays and not dates) or len(weekdays) == 7
+            or (period and not weekdays and len(dates) == (period[1] - period[0]).days + 1)):
+        weekdays, dates = EVERY_DAY, ()  # 기간 내내 그 근무 불가는 한 모양으로
     if kind in DATE_KINDS and not weekdays and not dates and not outside:
         return fail("요일이나 날짜가 필요합니다")
     value = None
@@ -283,7 +303,7 @@ def build_rule(raw, staff, shift_names, period, use_hours) -> list[Rule | Droppe
     strict = bool(raw.get("strict")) and kind == "max_hours_week"
     if strict and value <= 0:  # 「0시간 미만」은 빈 근무표도 지키지 못한다
         return fail(REASON_UNSATISFIABLE)
-    pre = ("" if kind == "max_consecutive" else "모두: ") if everyone else f"{'·'.join(who)}: "
+    pre = _pre(kind, who, staff)
     partners = sorted(set(partners))
     out: list[Rule | Dropped] = []
     if outside and kind in DATE_KINDS:
@@ -299,22 +319,43 @@ def _sort_key(r: Rule):
     return (r.kind, r.who, r.shifts, r.weekdays, r.dates, -1 if r.value is None else r.value, r.strict, r.partners)
 
 
+def _merge_who(rules: dict, staff: list[str]) -> dict:
+    """대상만 다른 조건을 1개로 합친다. 모델이 사람마다 조건을 나눠 써도 같은 글이 나온다."""
+    groups: dict[tuple, list[Rule]] = {}
+    for k, r in rules.items():
+        key = (r.kind, r.shifts, r.weekdays, r.dates, r.value, r.strict) if r.kind in MERGE_KINDS and r.who else k
+        groups.setdefault(key, []).append(r)
+    out: dict[tuple, Rule] = {}
+    for rs in groups.values():
+        r = rs[0]
+        if len(rs) > 1:
+            who = tuple(sorted({w for x in rs for w in x.who}))
+            r = Rule(r.kind, who, r.shifts, r.weekdays, r.dates, r.value, r.strict, r.partners,
+                     _rule_text(r.kind, who, r.shifts, r.value, r.strict, r.partners, _pre(r.kind, who, staff),
+                                _days_label(r.weekdays, r.dates)))
+        out[_sort_key(r)] = r
+    return out
+
+
 def _need_table(days, shifts, names, rules) -> tuple[dict, list[str]]:
     """need 조건을 반영한 필요 인원과 충돌 문장들.
-    구체적인 것이 이긴다: 요일·전체 근무, 요일·지정 근무, 날짜·전체 근무, 날짜·지정 근무 순서로 덮는다."""
+    구체적인 것이 이긴다: 요일·전체 근무, 요일·지정 근무, 날짜·전체 근무, 날짜·지정 근무 순서로 덮는다.
+    같은 단계에서는 가리키는 날(요일 수 + 날짜 수)이 적은 조건이 덮는다. 날의 수가 같고 값이 다르면 충돌이다."""
     need = {(d.index, s.name): s.need for d in days for s in shifts}
     conflicts: list[str] = []
     for tier in range(4):
         owner: dict[tuple[int, str], Rule] = {}
-        for r in rules:
-            if r.kind != "need" or 2 * bool(r.dates) + bool(r.shifts) != tier:
-                continue
+        tier_rules = [r for r in rules if r.kind == "need" and 2 * bool(r.dates) + bool(r.shifts) == tier]
+        tier_rules.sort(key=lambda r: -(len(r.weekdays) + len(r.dates)))  # 넓은 것 먼저 (정렬은 안정)
+        for r in tier_rules:
             for d in days:
                 if d.weekday in r.weekdays or d.date in r.dates:
                     for n in r.shifts or names:
-                        first = owner.setdefault((d.index, n), r)
-                        if first.value != r.value:
+                        first = owner.get((d.index, n))
+                        if (first is not None and first.value != r.value
+                                and len(first.weekdays) + len(first.dates) == len(r.weekdays) + len(r.dates)):
                             conflicts.append(f"필요 인원 조건이 서로 다릅니다: 「{first.text}」, 「{r.text}」")
+                        owner[(d.index, n)] = r
                         need[(d.index, n)] = r.value
     return need, list(dict.fromkeys(conflicts))
 
@@ -380,6 +421,7 @@ def normalize(args: dict, today: datetime.date) -> Problem | Notice:
             if r.kind == "need" and r.value > len(staff_in):
                 problems.append(f"「{r.text}」: 필요 인원이 직원 수({len(staff_in)}명)보다 많습니다.")
             rules[_sort_key(r)] = r
+    rules = _merge_who(rules, staff_in)
     if problems:
         return Notice("range", tuple(problems))
 

@@ -174,8 +174,9 @@ def _long_case(n_dropped=0):
     shifts = [{"name": n, "start": s, "end": e, "need": 2}
               for n, s, e in [("오픈", "06:00", "12:00"), ("미들", "12:00", "18:00"),
                               ("마감", "18:00", "23:00"), ("야간", "23:00", "06:00")]]
-    rules = [rule("max_days_week", who=[n], value=7) for n in NAMES]
-    rules += [rule("max_consecutive", who=[n], value=31) for n in NAMES[:8]]
+    # 값을 사람마다 달리한다. 값이 같으면 정리 단계가 대상을 합쳐 조건 1개가 된다
+    rules = [rule("max_days_week", who=[n], value=7 + i) for i, n in enumerate(NAMES)]
+    rules += [rule("max_consecutive", who=[n], value=31 + i) for i, n in enumerate(NAMES[:8])]
     p = prob(rules, staff=NAMES, shifts=shifts, start="2026-12-01", end="2026-12-31",
              other=[f"사용자가 적은 길고 긴 요청 문장 번호 {i}번 입니다" for i in range(n_dropped)])
     roster = {}

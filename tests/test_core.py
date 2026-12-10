@@ -1,3 +1,4 @@
+import copy
 import sys
 from datetime import date
 from pathlib import Path
@@ -9,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scenarios.scenarios import SCENARIOS
 from shift_roster.core import make_roster_text
 from shift_roster.model import MAX_REPORT
+from shift_roster.normalize import normalize
+from shift_roster.solve import solve
 
 TODAY = date(2026, 12, 10)
 BAD_ARGS = [
@@ -55,3 +58,11 @@ def test_error_inside_flow_becomes_notice(monkeypatch):
     monkeypatch.setattr(core, "solve", boom)
     out = make_roster_text(SCENARIOS[0]["args"], TODAY)
     assert out.startswith("# 근무표를 만들지 못했습니다") and "입력" in out
+
+
+def test_whole_period_shift_ban_keeps_person_off_that_shift():
+    args = copy.deepcopy(SCENARIOS[0]["args"])
+    args["rules"].append({"kind": "unavailable", "who": ["서준"], "shift": ["오픈"]})
+    assert "| 서준: 오픈 근무 불가 | 지킴 |" in make_roster_text(args, TODAY)
+    roster = solve(normalize(args, TODAY))
+    assert all("서준" not in names for (_, s), names in roster.items() if s == "오픈")

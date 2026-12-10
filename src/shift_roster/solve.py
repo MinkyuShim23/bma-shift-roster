@@ -20,6 +20,7 @@ TIE_MOD = 997  # 3단계 동률 가중치는 1..997
 
 @dataclass
 class Built:
+    """풀이 모델과 그 식. solve() 는 단계마다 앞 단계의 값을 고정하는 제약을 model 에 더한다."""
     model: cp_model.CpModel
     x: dict[tuple[str, int, str], cp_model.IntVar]  # (이름, 날 index, 근무 이름) -> 0/1
     empty: cp_model.LinearExprT  # 모든 칸의 모자란 인원 합
@@ -113,13 +114,14 @@ def build(problem: Problem) -> Built:
     return Built(m, x, empty, sum(unmet))
 
 
-def _solve(built: Built, time: float) -> cp_model.CpSolver:
+def _solve(built: Built, limit: float) -> cp_model.CpSolver | None:
+    """해를 찾으면 solver, 못 찾으면 None."""
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = WORKERS
     solver.parameters.random_seed = SEED
-    solver.parameters.max_deterministic_time = time
+    solver.parameters.max_deterministic_time = limit
     if solver.solve(built.model) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        raise RuntimeError("근무표를 찾지 못했습니다")
+        return None
     return solver
 
 
@@ -167,7 +169,7 @@ def _fairness(problem: Problem, built: Built) -> tuple[cp_model.LinearExprT, int
     return 100 * work + 10 * wend + kind, 100 * work_max + 10 * wend_max + kind_max, pairs
 
 
-def _stage(built: Built, objective, top: int, time: float, hint: dict) -> cp_model.CpSolver:
+def _stage(built: Built, objective, top: int, limit: float, hint: dict) -> cp_model.CpSolver | None:
     """hint (변수 -> 값) 를 주고 objective 를 최소화한다."""
     assert top < 2**62
     m = built.model
@@ -175,7 +177,7 @@ def _stage(built: Built, objective, top: int, time: float, hint: dict) -> cp_mod
     for v, value in hint.items():
         m.add_hint(v, value)
     m.minimize(objective)
-    return _solve(built, time)
+    return _solve(built, limit)
 
 
 def _all_values(m: cp_model.CpModel, solver: cp_model.CpSolver) -> dict:
@@ -194,13 +196,16 @@ def _roster(problem: Problem, built: Built, solver: cp_model.CpSolver) -> Roster
 
 
 def solve(problem: Problem) -> Roster:
-    """1단계 빈 칸과 못 지킨 fixed, 2단계 고른 배분, 3단계 동률 가중치. 앞 단계의 값은 고정한다."""
+    """1단계 빈 칸과 못 지킨 fixed, 2단계 고른 배분, 3단계 동률 가중치. 앞 단계의 값은 고정한다.
+    2·3단계가 해를 못 찾으면 앞 단계의 근무표를 낸다. 1단계만 실패할 수 있다."""
     built = build(problem)
     m, x = built.model, built.x
 
     # 빈 근무표는 늘 조건을 지키므로 1단계의 hint 는 모두 0.
     first = _stage(built, EMPTY_WEIGHT * built.empty + built.unmet,
                    EMPTY_WEIGHT * sum(problem.need.values()) + len(x), STAGE1_TIME, dict.fromkeys(x.values(), 0))
+    if first is None:
+        raise RuntimeError("근무표를 찾지 못했습니다")
     m.add(built.empty == first.value(built.empty))
     m.add(built.unmet == first.value(built.unmet))
 
@@ -208,8 +213,10 @@ def solve(problem: Problem) -> Roster:
     fair, fair_top, pairs = _fairness(problem, built)
     hint.update((dev, abs(first.value(diff))) for dev, diff in pairs)
     second = _stage(built, fair, fair_top, STAGE2_TIME, hint)
+    if second is None:
+        return _roster(problem, built, first)
     m.add(fair == second.value(fair))
 
     tie = sum(tie_weight(n, problem.days[d], s) * v for (n, d, s), v in x.items())
     third = _stage(built, tie, TIE_MOD * len(x), STAGE3_TIME, _all_values(m, second))
-    return _roster(problem, built, third)
+    return _roster(problem, built, third or second)

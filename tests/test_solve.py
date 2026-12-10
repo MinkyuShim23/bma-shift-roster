@@ -7,7 +7,10 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from scenarios.scenarios import SCENARIOS
+from shift_roster import solve as solve_module
 from shift_roster.check import check, hard_violations, shortages
 from shift_roster.model import WEEKDAYS, Problem
 from shift_roster.normalize import KINDS, normalize
@@ -232,3 +235,44 @@ def test_month_size_runs_in_time():
     t = time.perf_counter()
     r = solve(p)
     assert time.perf_counter() - t < 30 and hard_violations(p, r) == []
+
+
+@pytest.mark.parametrize("failing_stage", [2, 3])
+def test_later_stage_without_solution_falls_back(monkeypatch, failing_stage):
+    calls = []
+    real = solve_module._solve
+
+    def fake(built, limit):
+        calls.append(limit)
+        return None if len(calls) == failing_stage else real(built, limit)
+
+    monkeypatch.setattr(solve_module, "_solve", fake)
+    p = _problem(SCENARIOS[0]["args"])
+    r = solve(p)
+    assert len(calls) == failing_stage
+    assert set(r) == set(p.need) and hard_violations(p, r) == []
+    assert all(len(v) <= p.need[k] for k, v in r.items())
+
+
+def test_largest_size_runs_in_time():
+    staff = [f"직원{i + 1:02d}" for i in range(12)]
+    p = _problem({
+        "staff": staff,
+        "shifts": [{"name": "A", "start": "06:00", "end": "12:00", "need": 2},
+                   {"name": "B", "start": "12:00", "end": "18:00", "need": 2},
+                   {"name": "C", "start": "18:00", "end": "24:00", "need": 2},
+                   {"name": "D", "start": "00:00", "end": "06:00", "need": 2}],
+        "period_start": "2027-01-01", "period_end": "2027-01-31",
+        "rules": [
+            _rule("max_consecutive", value=5),
+            _rule("no_sequence", shift=["D", "A"]),
+            _rule("unavailable", who=["직원01"], weekdays=["월"]),
+            _rule("unavailable", who=["직원07"], dates=["2027-01-15", "2027-01-16"]),
+        ],
+        "other_requests": [],
+    })
+    t = time.perf_counter()
+    r = solve(p)
+    assert time.perf_counter() - t < 30
+    assert hard_violations(p, r) == [] and all(len(v) <= p.need[k] for k, v in r.items())
+

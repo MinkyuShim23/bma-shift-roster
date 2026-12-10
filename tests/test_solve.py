@@ -1,0 +1,153 @@
+import datetime
+import random
+
+from scenarios.scenarios import SCENARIOS
+from shift_roster.check import check, hard_violations, shortages
+from shift_roster.model import WEEKDAYS, Problem
+from shift_roster.normalize import KINDS, normalize
+from shift_roster.solve import solve
+
+TODAY = datetime.date(2026, 12, 10)
+
+
+def _problem(args: dict) -> Problem:
+    p = normalize(args, TODAY)
+    assert isinstance(p, Problem)
+    return p
+
+
+def _rule(kind, who=(), shift=(), weekdays=(), dates=(), value=None, strict=False, partners=()):
+    return {
+        "kind": kind, "who": list(who), "shift": list(shift), "weekdays": list(weekdays),
+        "dates": list(dates), "value": value, "strict": strict, "partners": list(partners),
+    }
+
+
+def random_problem(rng: random.Random) -> Problem:
+    while True:
+        staff = [f"직원{i + 1}" for i in range(rng.randint(2, 8))]
+        n_days = rng.randint(1, 14)
+        start = datetime.date(2026, 12, 14)
+        end = start + datetime.timedelta(n_days - 1)
+        shifts = []
+        for i in range(rng.randint(1, 3)):
+            h = rng.randint(0, 23)
+            shifts.append({
+                "name": f"근무{i + 1}", "start": f"{h:02d}:00",
+                "end": f"{(h + rng.randint(3, 10)) % 24:02d}:00",
+                "need": rng.randint(1, min(2, len(staff))),
+            })
+        names = [s["name"] for s in shifts]
+
+        def some(pool, lo=1, hi=2):
+            return rng.sample(pool, rng.randint(lo, min(hi, len(pool))))
+
+        def days():
+            if rng.random() < 0.5:
+                return {"weekdays": some(WEEKDAYS, 1, 3)}
+            ds = [start + datetime.timedelta(rng.randrange(n_days)) for _ in range(rng.randint(1, 2))]
+            return {"dates": [d.isoformat() for d in ds]}
+
+        rules = []
+        for _ in range(rng.randint(0, 8)):
+            kind = rng.choice(KINDS)
+            if kind == "unavailable":
+                r = _rule(kind, who=some(staff, 1, 1), shift=some(names, 0, 1), **days())
+            elif kind == "only_shift":
+                r = _rule(kind, who=some(staff, 1, 1), shift=some(names))
+            elif kind == "max_days_week":
+                r = _rule(kind, who=rng.choice([[], ["전원"], some(staff)]), value=rng.randint(0, 7))
+            elif kind == "max_hours_week":
+                strict = rng.random() < 0.5  # 「0시간 미만」은 빈 근무표도 못 지킨다
+                r = _rule(kind, who=rng.choice([[], some(staff)]), value=rng.randint(int(strict), 50),
+                          strict=strict)
+            elif kind == "max_consecutive":
+                r = _rule(kind, who=rng.choice([[], some(staff, 1, 1)]), shift=some(names, 0, 1),
+                          value=rng.randint(0, 5))
+            elif kind == "no_sequence":
+                r = _rule(kind, shift=[rng.choice(names), rng.choice(names)])
+            elif kind == "apart":
+                r = _rule(kind, who=rng.sample(staff, 2))
+            elif kind == "needs_partner":
+                r = _rule(kind, who=some(staff, 1, 1), partners=some(staff))
+            elif kind == "need":
+                r = _rule(kind, shift=some(names, 0, 1), value=rng.randint(0, min(2, len(staff))), **days())
+            else:
+                r = _rule(kind, who=some(staff, 1, 1), shift=some(names, 1, 1), **days())
+            rules.append(r)
+        p = normalize({
+            "staff": staff, "shifts": shifts, "period_start": start.isoformat(),
+            "period_end": end.isoformat(), "rules": rules, "other_requests": [],
+        }, TODAY)
+        if isinstance(p, Problem):
+            return p
+
+
+def test_fills_everything_and_keeps_hard_rules():
+    p = _problem(SCENARIOS[0]["args"])
+    r = solve(p)
+    assert hard_violations(p, r) == [] and shortages(p, r) == []
+
+
+def test_shortage_instead_of_failure():
+    p = _problem(SCENARIOS[2]["args"])
+    r = solve(p)
+    assert hard_violations(p, r) == []
+    assert sum(s.need - s.got for s in shortages(p, r)) == 6
+
+
+def test_fixed_is_honored_when_possible():
+    p = _problem(SCENARIOS[1]["args"])
+    assert "다솜" in solve(p)[(5, "오후")]
+
+
+def test_conflicting_personal_rules_do_not_fail():
+    p = _problem({
+        "staff": ["가은", "나래", "다솜", "라희"],
+        "shifts": [{"name": "오전", "start": "07:00", "end": "15:00", "need": 1},
+                   {"name": "오후", "start": "15:00", "end": "23:00", "need": 2}],
+        "period_start": "2026-12-21", "period_end": "2026-12-27",
+        "rules": [
+            _rule("only_shift", who=["나래"], shift=["오전"]),
+            _rule("fixed", who=["나래"], shift=["오후"], weekdays=["토"]),
+            _rule("unavailable", who=["라희"], weekdays=WEEKDAYS),
+        ],
+        "other_requests": [],
+    })
+    r = solve(p)
+    cs = check(p, r)
+    assert hard_violations(p, r) == [] and all("라희" not in v for v in r.values())
+    assert [c.ok for c in cs if c.text == "나래: 토 오후 고정"] == [False]
+
+
+def test_need_zero_day():
+    p = _problem({
+        "staff": ["민수", "지영", "서준"],
+        "shifts": [{"name": "오픈", "start": "07:00", "end": "15:00", "need": 1},
+                   {"name": "마감", "start": "15:00", "end": "23:00", "need": 1}],
+        "period_start": "2026-12-14", "period_end": "2026-12-20",
+        "rules": [
+            _rule("need", weekdays=["월"], value=0),
+            _rule("fixed", who=["민수"], shift=["오픈"], weekdays=["월"]),
+        ],
+        "other_requests": [],
+    })
+    r = solve(p)
+    assert r[(0, "오픈")] == () and r[(0, "마감")] == ()
+    assert set(r) == set(p.need)
+
+
+def test_never_over_need():
+    p = _problem(SCENARIOS[4]["args"])
+    r = solve(p)
+    assert all(len(v) <= p.need[k] for k, v in r.items())
+    assert hard_violations(p, r) == []
+
+
+def test_random_problems_never_break_hard_rules():
+    rng = random.Random(20261210)
+    for _ in range(200):
+        p = random_problem(rng)
+        r = solve(p)
+        assert hard_violations(p, r) == []
+        assert set(r) == set(p.need)

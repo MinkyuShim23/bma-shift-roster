@@ -120,6 +120,7 @@ def test_shortage_cell_and_reason_line():
     assert "| 12/16(수) | 민수 | 서준, (1명 부족) |" in out
     assert "- 12/16(수) 마감: 2명 필요, 1명 배치 (민수: 같은 날 다른 근무, 지영: 수 마감 근무 불가)" in out
     assert "| 수 마감: 2명 | 못 지킴 (12/16 마감: 1명 (필요 2명)) |" in out
+    assert " |\n\n빈 칸과 이유:\n- 12/16(수) 마감: 2명 필요" in out
 
 
 def test_shortage_line_without_reasons_has_no_parentheses():
@@ -242,3 +243,20 @@ def test_notices():
         "# 입력을 확인해 주십시오\n\n- 직원은 2명 이상으로 적어 주십시오.\n- 기간을 적어 주십시오.")
     assert render_notice(Notice("error", ("일시적 오류",))) == "# 근무표를 만들지 못했습니다\n\n일시적 오류"
     assert "~" not in render_notice(Notice("range", ("a~b",)))
+
+
+def test_user_text_cannot_break_tables_or_bullets():
+    p = prob([], staff=("김|민수", "지영", "서준"), shifts=[
+        {"name": "오|픈", "start": "07:00", "end": "15:00", "need": 1},
+        {"name": "마감", "start": "15:00", "end": "23:00", "need": 1}],
+        other=["월요일은\n쉬고  싶어요 | 부탁"])
+    out = full(p, {(0, "오|픈"): ("김|민수",)})
+    rows = [line for line in out.split("\n") if line.startswith("|")]
+    for table in ("| 날짜 |", "| 이름 |"):
+        start = next(i for i, line in enumerate(rows) if line.startswith(table))
+        cells = rows[start].count(" | ")
+        block = [line for line in rows[start:] if line.count(" | ") == cells]
+        assert len(block) >= 4 and all(line.endswith(" |") for line in block)
+    assert "| 12/14(월) | 김/민수 | (1명 부족) |" in out
+    assert "- 「월요일은 쉬고 싶어요 / 부탁」: " in out
+    assert "|" not in out.split("## 4.")[1]

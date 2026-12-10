@@ -37,6 +37,11 @@ SHIFT_DIGITS = "１２３４"
 OFF = "－"
 
 
+def _t(text: str) -> str:
+    """사용자가 준 글을 표와 목록 한 줄에 넣을 수 있게 정리한다."""
+    return " ".join(text.replace("|", "/").split())
+
+
 def _clean(text: str) -> str:
     return text.replace("~", "-")
 
@@ -45,7 +50,7 @@ def render_notice(notice: Notice) -> str:
     if notice.kind == "usage":
         return _clean(USAGE)
     if notice.kind == "range":
-        return _clean("\n".join([TITLE_RANGE, "", *(f"- {line}" for line in notice.lines)]))
+        return _clean("\n".join([TITLE_RANGE, "", *(f"- {_t(line)}" for line in notice.lines)]))
     return _clean("\n".join([TITLE_ERROR, "", *notice.lines]))
 
 
@@ -74,11 +79,12 @@ def _title(problem: Problem) -> str:
 
 
 def _shift_header(s: Shift) -> str:
+    name = _t(s.name)
     if s.start is None or s.end is None:
-        return s.name
+        return name
     if s.start % 60 == 0 and s.end % 60 == 0:
-        return f"{s.name} {s.start // 60:02d}-{s.end // 60:02d}"
-    return f"{s.name} {s.start // 60:02d}:{s.start % 60:02d}-{s.end // 60:02d}:{s.end % 60:02d}"
+        return f"{name} {s.start // 60:02d}-{s.end // 60:02d}"
+    return f"{name} {s.start // 60:02d}:{s.start % 60:02d}-{s.end // 60:02d}:{s.end % 60:02d}"
 
 
 def _members(roster: Roster, d: int, shift: str) -> tuple[str, ...]:
@@ -89,7 +95,7 @@ def _cell(problem: Problem, roster: Roster, d: int, shift: str) -> str:
     need = problem.need[(d, shift)]
     if need == 0:
         return "-"
-    names = list(_members(roster, d, shift))
+    names = [_t(n) for n in _members(roster, d, shift)]
     if len(names) < need:
         names.append(f"({need - len(names)}명 부족)")
     return ", ".join(names)
@@ -110,11 +116,11 @@ def _fullwidth(n: int) -> str:
 
 def _person_rows(problem: Problem, roster: Roster) -> list[str]:
     names = [s.name for s in problem.shifts]
-    if len({n[0] for n in names}) == len(names):
-        symbol = {n: n[0] for n in names}
+    if len({_t(n)[0] for n in names}) == len(names):
+        symbol = {n: _t(n)[0] for n in names}
     else:
         symbol = {n: SHIFT_DIGITS[i] for i, n in enumerate(names)}
-    width = max(len(n) for n in problem.staff)
+    width = max(len(_t(n)) for n in problem.staff)
     prefix = "　" * width + " "
     dates = [d.date for d in problem.days]
     lines = [
@@ -127,8 +133,8 @@ def _person_rows(problem: Problem, roster: Roster) -> list[str]:
         for day in problem.days:
             worked = [n for n in names if person in _members(roster, day.index, n)]
             marks.append(symbol[worked[0]] if worked else OFF)
-        lines.append(person + "　" * (width - len(person)) + " " + "".join(marks))
-    legend = ", ".join([*(f"{symbol[n]}={n}" for n in names), f"{OFF}=쉼"])
+        lines.append(_t(person) + "　" * (width - len(_t(person))) + " " + "".join(marks))
+    legend = ", ".join([*(f"{symbol[n]}={_t(n)}" for n in names), f"{OFF}=쉼"])
     return [FENCE, *lines, FENCE, f"기호: {legend}"]
 
 
@@ -140,7 +146,7 @@ def _hours(minutes: int) -> str:
 def _totals(problem: Problem, roster: Roster, by_shift: bool) -> list[str]:
     head = ["이름", "근무일", *(["시간"] if problem.use_hours else []), "주말"]
     if by_shift:
-        head += [s.name for s in problem.shifts]
+        head += [_t(s.name) for s in problem.shifts]
     lines = ["| " + " | ".join(head) + " |", "| " + " | ".join(["---"] * len(head)) + " |"]
     for person in problem.staff:
         counts = {s.name: 0 for s in problem.shifts}
@@ -153,7 +159,7 @@ def _totals(problem: Problem, roster: Roster, by_shift: bool) -> list[str]:
                     if day.index not in worked and day.weekday >= 5:
                         weekend += 1
                     worked.add(day.index)
-        row = [person, str(len(worked)), *([_hours(minutes)] if problem.use_hours else []), str(weekend)]
+        row = [_t(person), str(len(worked)), *([_hours(minutes)] if problem.use_hours else []), str(weekend)]
         if by_shift:
             row += [str(counts[s.name]) for s in problem.shifts]
         lines.append("| " + " | ".join(row) + " |")
@@ -169,7 +175,7 @@ def _rule_checks(checks: list[Check], compact: bool) -> list[str]:
     lines = []
     if shown:
         lines += ["| 조건 | 결과 |", "| --- | --- |"]
-        lines += [f"| {c.text} | {'지킴' if c.ok else f'못 지킴 ({c.where})'} |" for c in shown]
+        lines += [f"| {_t(c.text)} | {'지킴' if c.ok else f'못 지킴 ({_t(c.where)})'} |" for c in shown]
     if compact:
         lines.append(f"- 지킨 조건 {kept}개")
     return lines
@@ -178,8 +184,8 @@ def _rule_checks(checks: list[Check], compact: bool) -> list[str]:
 def _shortage_lines(problem: Problem, shorts: list[Shortage]) -> list[str]:
     lines = []
     for sh in shorts:
-        why = f" ({', '.join(sh.reasons)})" if sh.reasons else ""
-        lines.append(f"- {_day_label(problem, sh.day)} {sh.shift}: {sh.need}명 필요, {sh.got}명 배치{why}")
+        why = f" ({', '.join(_t(r) for r in sh.reasons)})" if sh.reasons else ""
+        lines.append(f"- {_day_label(problem, sh.day)} {_t(sh.shift)}: {sh.need}명 필요, {sh.got}명 배치{why}")
     return lines
 
 
@@ -194,13 +200,15 @@ def _summary(problem: Problem, roster: Roster, checks: list[Check]) -> str:
 
 def _build(problem: Problem, roster: Roster, checks: list[Check], shorts: list[Shortage], level: int) -> str:
     roster_lines = _date_rows(problem, roster) if len(problem.days) <= 14 else _person_rows(problem, roster)
-    dropped = [f"- 「{d.text}」: {d.reason}" for d in problem.dropped] or ["- 없음"]
+    shortage = _shortage_lines(problem, shorts)
+    dropped = [f"- 「{_t(d.text)}」: {_t(d.reason)}" for d in problem.dropped] or ["- 없음"]
     parts = [
         [_title(problem)],
         [_summary(problem, roster, checks)],
         ["## 1. 근무표", *roster_lines],
         ["## 2. 사람별 합계", *_totals(problem, roster, by_shift=level < 3)],
-        ["## 3. 조건 점검", *_rule_checks(checks, compact=level >= 2), *_shortage_lines(problem, shorts)],
+        ["## 3. 조건 점검", *_rule_checks(checks, compact=level >= 2),
+         *(["", "빈 칸과 이유:", *shortage] if shortage else [])],
         ["## 4. 반영하지 못한 조건", *dropped],
         ["## 5. 기준", *(BASIS[1:] if level >= 1 else BASIS)],
     ]
@@ -211,7 +219,7 @@ def render(problem: Problem, roster: Roster, checks: list[Check], shorts: list[S
     broken = [c for c in checks if c.hard and not c.ok]
     if broken:
         lines = ["지켜야 하는 조건을 어기는 배치가 나와 근무표를 내지 않습니다.",
-                 *(f"- {c.text}: {c.where}" for c in broken)]
+                 *(f"- {_t(c.text)}: {_t(c.where)}" for c in broken)]
         return render_notice(Notice("error", tuple(lines)))
     for level in range(4):
         text = _clean(_build(problem, roster, checks, shorts, level))

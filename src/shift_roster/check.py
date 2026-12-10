@@ -192,6 +192,13 @@ def _reason(problem: Problem, name: str, failed: Check) -> str | None:
     return f"{name}: {body}"
 
 
+def _first_failed(problem: Problem, bad: list[Check]) -> Check:
+    """이유로 쓸 검사: 하루에 한 근무, unavailable, only_shift, 그 밖의 첫 검사 순서."""
+    kinds = {r.text: r.kind for r in problem.rules}
+    rank = lambda c: 0 if c.text == ONE_PER_DAY else {"unavailable": 1, "only_shift": 2}.get(kinds.get(c.text), 3)
+    return min(bad, key=rank)
+
+
 def shortages(problem: Problem, roster: Roster) -> list[Shortage]:
     out: list[Shortage] = []
     for day in problem.days:
@@ -208,7 +215,7 @@ def shortages(problem: Problem, roster: Roster) -> list[Shortage]:
                 trial = dict(roster)
                 trial[slot] = tuple(m for m in problem.staff if m in members or m == n)
                 bad = hard_violations(problem, trial)
-                reason = _reason(problem, n, bad[0]) if bad else None
+                reason = _reason(problem, n, _first_failed(problem, bad)) if bad else None
                 if reason:
                     reasons.append(reason)
             out.append(Shortage(day.index, s.name, need, len(members), tuple(reasons)))

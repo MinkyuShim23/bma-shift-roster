@@ -14,7 +14,8 @@ WORKERS = 1
 STAGE1_TIME = 2.0  # max_deterministic_time
 STAGE2_TIME = 2.0  # max_deterministic_time. 잰 값: Task 5 보고서
 STAGE3_TIME = 0.5  # max_deterministic_time
-EMPTY_WEIGHT = 1000  # 1단계: 빈 칸 1개가 못 지킨 fixed 1개보다 무겁다
+EMPTY_WEIGHT = 1_000_000  # 1단계: 모자란 인원 1명이 가장 무겁다
+UNMET_WEIGHT = 1_000  # 다음은 못 지킨 fixed 1개, 그다음은 아무도 없는 칸 1개
 TIE_MOD = 997  # 3단계 동률 가중치는 1..997
 
 
@@ -25,6 +26,7 @@ class Built:
     x: dict[tuple[str, int, str], cp_model.IntVar]  # (이름, 날 index, 근무 이름) -> 0/1
     empty: cp_model.LinearExprT  # 모든 칸의 모자란 인원 합
     unmet: cp_model.LinearExprT  # 못 지킨 fixed 배치 수 (fixed 가 없으면 정수 0)
+    uncovered: dict[tuple[int, str], cp_model.IntVar]  # need > 0 인 칸 -> 아무도 없으면 1
 
 
 def _matches(problem: Problem, rule, d: int) -> bool:
@@ -111,7 +113,13 @@ def build(problem: Problem) -> Built:
                             unmet.append(1 - x[n, d, s])
 
     empty = sum(problem.need[(d, s)] - sum(x[n, d, s] for n in staff) for d in days for s in shifts)
-    return Built(m, x, empty, sum(unmet))
+    uncovered = {}
+    for d in days:
+        for s in shifts:
+            if problem.need[(d, s)] > 0:
+                z = uncovered[d, s] = m.new_bool_var(f"z_{d}_{s}")
+                m.add(z >= 1 - sum(x[n, d, s] for n in staff))
+    return Built(m, x, empty, sum(unmet), uncovered)
 
 
 def _solve(built: Built, limit: float) -> cp_model.CpSolver | None:
@@ -196,18 +204,21 @@ def _roster(problem: Problem, built: Built, solver: cp_model.CpSolver) -> Roster
 
 
 def solve(problem: Problem) -> Roster:
-    """1단계 빈 칸과 못 지킨 fixed, 2단계 고른 배분, 3단계 동률 가중치. 앞 단계의 값은 고정한다.
+    """1단계 모자란 인원, 못 지킨 fixed, 아무도 없는 칸, 2단계 고른 배분, 3단계 동률 가중치. 앞 단계의 값은 고정한다.
     2·3단계가 해를 못 찾으면 앞 단계의 근무표를 낸다. 1단계만 실패할 수 있다."""
     built = build(problem)
     m, x = built.model, built.x
 
-    # 빈 근무표는 늘 조건을 지키므로 1단계의 hint 는 모두 0.
-    first = _stage(built, EMPTY_WEIGHT * built.empty + built.unmet,
-                   EMPTY_WEIGHT * sum(problem.need.values()) + len(x), STAGE1_TIME, dict.fromkeys(x.values(), 0))
+    # 빈 근무표는 늘 조건을 지키므로 1단계의 hint 는 배치 모두 0, 아무도 없는 칸 모두 1.
+    uncovered = sum(built.uncovered.values())
+    first = _stage(built, EMPTY_WEIGHT * built.empty + UNMET_WEIGHT * built.unmet + uncovered,
+                   EMPTY_WEIGHT * sum(problem.need.values()) + UNMET_WEIGHT * len(x) + len(built.uncovered),
+                   STAGE1_TIME, {**dict.fromkeys(x.values(), 0), **dict.fromkeys(built.uncovered.values(), 1)})
     if first is None:
         raise RuntimeError("근무표를 찾지 못했습니다")
     m.add(built.empty == first.value(built.empty))
     m.add(built.unmet == first.value(built.unmet))
+    m.add(uncovered == first.value(uncovered))
 
     hint = _all_values(m, first)
     fair, fair_top, pairs = _fairness(problem, built)

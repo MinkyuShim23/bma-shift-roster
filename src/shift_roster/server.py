@@ -12,7 +12,7 @@ from shift_roster.core import make_roster_text
 
 mcp = FastMCP(
     "shift-roster",
-    instructions="직원, 근무 시간대, 조건을 받아 조건을 지키는 근무표와 조건 점검표를 돌려준다.",
+    instructions="직원, 근무 시간대, 기간, 조건으로 근무표와 조건 점검표를 만든다. 결과는 완성된 한국어 Markdown 글이다.",
     host="0.0.0.0",
     port=int(os.environ.get("PORT", "8000")),
     stateless_http=True,

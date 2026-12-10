@@ -1,61 +1,26 @@
-"""임시 core: 받은 값을 정리해 표준 형태 줄 글로 돌려준다. Task 7 이 진짜 흐름으로 바꾼다."""
+"""네 단계(정리, 풀이, 검사, 보고)를 잇는 함수."""
 from __future__ import annotations
 
 import datetime
-import time
 from zoneinfo import ZoneInfo
 
-from .model import Notice, Problem
+from .check import check, shortages
+from .model import Notice
 from .normalize import normalize
+from .report import render, render_notice
+from .solve import solve
 
-
-def _hhmm(minutes: int | None) -> str:
-    return "" if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
-def dump(problem: Problem | Notice) -> str:
-    if isinstance(problem, Notice):
-        return "\n".join([f"NOTICE={problem.kind}", *problem.lines])
-    lines = ["STAFF=" + ", ".join(problem.staff)]
-    for s in problem.shifts:
-        lines.append(f"SHIFT={s.name}|{_hhmm(s.start)}|{_hhmm(s.end)}|{s.need}")
-    first, last = problem.days[0], problem.days[-1]
-    if first.date is None:
-        lines.append(f"DAYS=월~일 {len(problem.days)}")
-    else:
-        lines.append(f"DAYS={first.date.isoformat()}~{last.date.isoformat()} {len(problem.days)}")
-    lines += [f"RULE={r.text}" for r in problem.rules]
-    lines += [f"DROPPED={d.text} ({d.reason})" for d in problem.dropped]
-    return "\n".join(lines)
-
-
-def _pad(text: str, n: int) -> str:
-    end = "END-OF-PAD"
-    out = text + "\n"
-    rest = n - len(out) - len(end)
-    i = 0
-    while rest >= 10:
-        i += 1
-        out += f"{i:05d}....\n"
-        rest -= 10
-    if rest > 0:
-        out += "." * (rest - 1) + "\n"
-    return out + end
+ERROR_LINE = "입력을 처리하지 못했습니다. 직원, 근무 시간대, 기간, 조건을 확인해 주십시오."
 
 
 def make_roster_text(args: dict, today: datetime.date | None = None) -> str:
-    today = today or datetime.datetime.now(ZoneInfo("Asia/Seoul")).date()
-    pad = None
-    sleep = 0.0
-    staff = []
-    for name in args.get("staff") or []:
-        if isinstance(name, str) and name.startswith("__pad:"):
-            pad = int(name[6:])
-        elif isinstance(name, str) and name.startswith("__sleep:"):
-            sleep = float(name[8:])
-        else:
-            staff.append(name)
-    text = dump(normalize({**args, "staff": staff}, today))
-    if sleep:
-        time.sleep(sleep)
-    return _pad(text, pad) if pad else text
+    """도구 인자로 완성된 보고서 글을 만든다. 예외를 내지 않는다."""
+    try:
+        today = today or datetime.datetime.now(ZoneInfo("Asia/Seoul")).date()
+        problem = normalize(args, today)
+        if isinstance(problem, Notice):
+            return render_notice(problem)
+        roster = solve(problem)
+        return render(problem, roster, check(problem, roster), shortages(problem, roster))
+    except Exception:
+        return render_notice(Notice("error", (ERROR_LINE,)))

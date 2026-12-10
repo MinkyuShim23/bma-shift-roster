@@ -1,44 +1,57 @@
-import copy
 import sys
+from datetime import date
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scenarios.scenarios import SCENARIOS
 from shift_roster.core import make_roster_text
+from shift_roster.model import MAX_REPORT
 
-TODAY = __import__("datetime").date(2026, 12, 10)
-
-
-def test_dump_is_stable():
-    args = SCENARIOS[0]["args"]
-    a = make_roster_text(copy.deepcopy(args), TODAY)
-    assert a == make_roster_text(copy.deepcopy(args), TODAY)
-    flipped = copy.deepcopy(args)
-    flipped["rules"].reverse()
-    flipped["staff"].reverse()
-    b = make_roster_text(flipped, TODAY)
-    rules = lambda t: [l for l in t.splitlines() if l.startswith("RULE=")]
-    assert rules(a) == rules(b) and len(rules(a)) == 3
-
-
-def test_dump_lines():
-    text = make_roster_text(copy.deepcopy(SCENARIOS[0]["args"]), TODAY)
-    lines = text.splitlines()
-    assert lines[0] == "STAFF=민수, 지영, 서준, 하은, 도윤"
-    assert "SHIFT=오픈|07:00|15:00|1" in lines
-    assert "DAYS=2026-12-14~2026-12-20 7" in lines
+TODAY = date(2026, 12, 10)
+BAD_ARGS = [
+    {},
+    {"staff": 5, "shifts": "x"},
+    {"staff": ["a", "b"], "shifts": [{"need": 1}]},
+    {"staff": ["a", "b"], "shifts": [{"name": "오픈", "need": 1}], "rules": None},
+    {"staff": ["a", "b"], "shifts": [{"name": "오픈", "need": 10**400}]},
+    {"staff": ["a", "b"], "shifts": [{"name": "오픈", "need": 1}],
+     "rules": [{"kind": "max_days_week", "who": ["전원"], "value": 10**400}]},
+    {"staff": ["a", "b"], "shifts": [{"name": " ", "need": 1}]},
+]
 
 
-def test_usage_notice():
-    text = make_roster_text(copy.deepcopy(SCENARIOS[5]["args"]), TODAY)
-    assert text.startswith("NOTICE=usage")
+@pytest.mark.parametrize("i", range(6))
+def test_scenarios_have_expected_shape(i):
+    out = make_roster_text(SCENARIOS[i]["args"], TODAY)
+    assert len(out) <= MAX_REPORT
+    want = [("근무 칸 21개 중 21개", "조건 3개 중 3개"), ("근무 칸 23개 중 23개", "| 다솜: 토 오후 고정 | 지킴 |"),
+            ("근무 칸 21개 중 15개", "(1명 부족)"),
+            ("- 「민수는 주 3일 이상 넣어 줘」: 이 도구가 다루지 않는 조건입니다", "한 주(월-일) 15시간 미만"),
+            ("근무 칸 155개 중 155개", "기호: 데=데이, 이=이브닝, 나=나이트, －=쉼"),
+            ("# 우리 가게 근무표 사용법", "예시:")][i]
+    assert all(w in out for w in want), out
+    assert "~" not in out
 
 
-def test_debug_pad():
-    args = copy.deepcopy(SCENARIOS[0]["args"])
-    args["staff"].append("__pad:5000")
-    text = make_roster_text(args, TODAY)
-    assert len(text) == 5000
-    assert text.splitlines()[-1] == "END-OF-PAD"
-    assert "__pad" not in text
+def test_same_text_three_times():
+    for s in SCENARIOS:
+        assert len({make_roster_text(s["args"], TODAY) for _ in range(3)}) == 1
+
+
+@pytest.mark.parametrize("args", BAD_ARGS)
+def test_bad_args_never_raise(args):
+    assert make_roster_text(args, TODAY).startswith("# ")
+
+
+def test_error_inside_flow_becomes_notice(monkeypatch):
+    import shift_roster.core as core
+
+    def boom(problem):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(core, "solve", boom)
+    out = make_roster_text(SCENARIOS[0]["args"], TODAY)
+    assert out.startswith("# 근무표를 만들지 못했습니다") and "입력" in out

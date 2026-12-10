@@ -276,3 +276,9 @@ def test_largest_size_runs_in_time():
     assert time.perf_counter() - t < 30
     assert hard_violations(p, r) == [] and all(len(v) <= p.need[k] for k, v in r.items())
 
+
+def test_every_slot_gets_someone_when_short():
+    p = _problem(SCENARIOS[2]["args"])
+    r = solve(p)
+    assert all(r[k] for k, need in p.need.items() if need > 0)
+    assert sum(s.need - s.got for s in shortages(p, r)) == 6

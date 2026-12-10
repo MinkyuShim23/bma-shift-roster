@@ -216,3 +216,12 @@ def test_shortages_skip_person_when_first_violation_is_not_a_rule():
     r = {(0, "오전"): ("민수", "지영")}  # 이미 필요 인원 초과
     s = shortages(p, r)  # 예외 없이 끝난다
     assert all(isinstance(x.reasons, tuple) for x in s)
+
+def test_shortage_reason_prefers_unavailable_over_cap():
+    p = prob([rule("unavailable", who=["정우"], weekdays=["수"]), rule("max_days_week", who=["전원"], value=5)],
+             staff=("정우", "수아", "태민"),
+             shifts=[{"name": "점심", "start": "10:00", "end": "15:00", "need": 1},
+                     {"name": "저녁", "start": "16:00", "end": "22:00", "need": 2}])
+    r = {(d, "점심"): ("정우",) for d in (0, 1, 3, 4, 5)}
+    s = [x for x in shortages(p, r) if (x.day, x.shift) == (2, "저녁")][0]
+    assert "정우: 수 근무 불가" in s.reasons

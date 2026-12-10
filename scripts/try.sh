@@ -3,7 +3,7 @@
 # 사용: KEY="<API 키>" ./scripts/try.sh <시나리오 번호 1-6>
 set -euo pipefail
 # 운영 엔드포인트 기본 주소. 새 릴리즈를 배포하면 주소가 바뀌므로 이 줄을 고친다. 환경 변수 URL 이 있으면 그 값을 쓴다.
-DEFAULT_URL="https://shift-roster-c3232b.agent.be-myagent.ai/agent/v1/run"
+DEFAULT_URL="https://shift-roster-b42dba.agent.be-myagent.ai/agent/v1/run"
 URL="${URL:-$DEFAULT_URL}"
 
 N="${1:-}"

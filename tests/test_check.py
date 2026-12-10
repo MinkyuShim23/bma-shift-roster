@@ -157,7 +157,7 @@ def test_order_and_hard_violations():
     cs = check(p, {(0, "오전"): ("민수",)})
     assert [c.text for c in cs][:2] == ["한 사람은 하루에 한 근무", "한 칸의 인원은 필요 인원 이하"]
     assert [c.text for c in cs][2:] == [r.text for r in p.rules]
-    assert [c.text for c in hard_violations(p, {(0, "오전"): ("민수",)})] == [p.rules[0].text]
+    assert [c.text for c in hard_violations(p, {(0, "오전"): ("민수",)})] == ["민수: 월 근무 불가"]
 
 
 def test_dateless_week_labels():

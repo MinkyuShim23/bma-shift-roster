@@ -128,18 +128,19 @@ def _person_rows(problem: Problem, roster: Roster) -> list[str]:
         symbol = {n: SHIFT_DIGITS[i] for i, n in enumerate(names)}
     width = max(len(_t(n)) for n in problem.staff)
     prefix = "　" * width + " "
-    dates = [d.date for d in problem.days]
+    def weeks(cells: list[str]) -> str:
+        return "".join((" " if i and d.weekday == 0 else "") + c for i, (d, c) in enumerate(zip(problem.days, cells)))
+
     lines = [
-        prefix + "".join(_fullwidth(x.day // 10) for x in dates),
-        prefix + "".join(_fullwidth(x.day % 10) for x in dates),
-        prefix + "".join(WEEKDAYS[d.weekday] for d in problem.days),
+        prefix + weeks([_fullwidth(d.date.day % 10) for d in problem.days]),
+        prefix + weeks([WEEKDAYS[d.weekday] for d in problem.days]),
     ]
     for person in problem.staff:
         marks = []
         for day in problem.days:
             worked = [n for n in names if person in _members(roster, day.index, n)]
             marks.append(symbol[worked[0]] if worked else OFF)
-        lines.append(_t(person) + "　" * (width - len(_t(person))) + " " + "".join(marks))
+        lines.append(_t(person) + "　" * (width - len(_t(person))) + " " + weeks(marks))
     legend = ", ".join([*(f"{symbol[n]}={_t(n)}" for n in names), f"{OFF}=쉼"])
     return [FENCE, *lines, FENCE, f"기호: {legend}"]
 

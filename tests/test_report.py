@@ -88,8 +88,8 @@ def _r15(p, names=("오픈", "마감")):
 def test_person_rows_format_for_15_days_or_more():
     p = _p15()
     out = full(p, _r15(p))
-    assert re.search(r"^민수 [오마－]{15}$", out, re.M) and "기호: 오=오픈, 마=마감, －=쉼" in out
-    assert "　　 ０００００００００１１１１１１\n　　 １２３４５６７８９０１２３４５\n　　 화수목금토일월화수목금토일월화\n" in out
+    assert re.search(r"^민수 [오마－]{6} [오마－]{7} [오마－]{2}$", out, re.M) and "기호: 오=오픈, 마=마감, －=쉼" in out
+    assert "　　 １２３４５６ ７８９０１２３ ４５\n　　 화수목금토일 월화수목금토일 월화\n" in out
     assert out.count("```") == 2
     assert "| 날짜 |" not in out
 
@@ -97,9 +97,9 @@ def test_person_rows_format_for_15_days_or_more():
 def test_person_rows_pad_names_with_fullwidth_space():
     p = prob([], staff=("김민수", "지영"), start="2026-12-01", end="2026-12-15")
     out = full(p, {(d, "오픈"): ("김민수",) for d in range(15)})
-    assert re.search(r"^김민수 오{15}$", out, re.M)
-    assert re.search(r"^지영　 －{15}$", out, re.M)
-    assert "　　　 ０" in out
+    assert re.search(r"^김민수 오{6} 오{7} 오{2}$", out, re.M)
+    assert re.search(r"^지영　 －{6} －{7} －{2}$", out, re.M)
+    assert "　　　 １２３４５６ " in out
 
 
 def test_shift_symbols_fall_back_to_digits():
@@ -108,7 +108,7 @@ def test_shift_symbols_fall_back_to_digits():
     p = _p15(shifts)
     out = full(p, _r15(p, ("오전", "오후")))
     assert "기호: １=오전, ２=오후, －=쉼" in out
-    assert re.search(r"^민수 [１２－]{15}$", out, re.M)
+    assert re.search(r"^민수 [１２－]{6} [１２－]{7} [１２－]{2}$", out, re.M)
 
 
 def test_shortage_cell_and_reason_line():
@@ -339,3 +339,20 @@ def test_user_text_cannot_break_tables_or_bullets():
     assert "| 12/14(월) | 김/민수 | (1명 부족) |" in out
     assert "- 「월요일은 쉬고 싶어요 / 부탁」: " in out
     assert "|" not in out.split("## 4.")[1]
+
+
+def test_person_rows_header_for_31_days_from_friday():
+    p = prob([], staff=("김하나", "이둘"), start="2027-01-01", end="2027-01-31")
+    out = full(p, {(d, "오픈"): ("김하나",) for d in range(31)})
+    assert ("　　　 １２３ ４５６７８９０ １２３４５６７ ８９０１２３４ ５６７８９０１\n"
+            "　　　 금토일 월화수목금토일 월화수목금토일 월화수목금토일 월화수목금토일\n") in out
+    row = re.search(r"^김하나 (.*)$", out, re.M).group(1)
+    assert [len(g) for g in row.split(" ")] == [3, 7, 7, 7, 7]
+    assert len(row.replace(" ", "")) == 31
+
+
+def test_person_rows_have_no_long_repeated_chars():
+    p = prob([], staff=("김하나", "이둘"), start="2027-01-01", end="2027-01-31")
+    out = full(p, {(d, "오픈"): ("김하나",) for d in range(31)})
+    block = out.split(chr(96) * 3)[1]
+    assert not re.search(r"(.)\1{7}", block)

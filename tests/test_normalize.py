@@ -437,3 +437,9 @@ def test_spaced_honorific_is_removed(name, person):
     p = normalize(base(staff=[person, "지영", "서준"], rules=[rule("unavailable", who=[name], weekdays=["화"])]), T)
     assert [r.who for r in p.rules] == [(person,)] and p.dropped == ()
 
+
+
+@pytest.mark.parametrize("text", ["다음 주 카페 근무표 짜줘", "12월 셋째 주 근무표 짜 줘", "이번 달 근무표를 만들어 주세요", "다음 주에 민수는 쉬어요"])
+def test_sentence_with_relative_period_gets_a_hint_when_period_is_missing(text):
+    p = normalize(base(period_start=None, period_end=None, other_requests=[text]), T)
+    assert p.dropped[0].reason == RELATIVE_HINT

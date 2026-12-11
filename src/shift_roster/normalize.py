@@ -426,7 +426,9 @@ def normalize(args: dict, today: datetime.date) -> Problem | Notice:
         return Notice("range", tuple(problems))
 
     for t in _strs(args.get("other_requests")):
-        dropped.append(_dropped(t, REASON_RELATIVE if _is_relative_period(t) else REASON_UNKNOWN_KIND))
+        # 기간이 없으면 상대 기간 표현이 든 문장 전체가 와도 날짜로 적으라고 안내한다 (예: 「다음 주 근무표 짜 줘」)
+        relative = _is_relative_period(t) or (period is None and RELATIVE.search(t) is not None)
+        dropped.append(_dropped(t, REASON_RELATIVE if relative else REASON_UNKNOWN_KIND))
 
     if period:
         days = tuple(Day(i, period[0] + datetime.timedelta(i), (period[0].weekday() + i) % 7)
